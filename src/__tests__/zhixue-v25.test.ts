@@ -1,12 +1,11 @@
 import {
   balanceSection,
   v25Trend,
-  v25Questions,
+  v25QuestionReport,
   resolveReportPlan,
   v25Sections,
   normalizeV25Sheet,
   v25MetricTrend,
-  v25AverageScore,
 } from '../providers/zhixue-v25';
 import { ProviderError } from '../domain/models';
 
@@ -30,19 +29,21 @@ it('sums complete top-level school averages without dividing by the question cou
       { topicNumber: 2, dispTitle: '2', gradeAvgScore: 0.104 },
     ],
   };
-  expect(v25AverageScore(raw)).toBe(0.21);
+  expect(v25QuestionReport(raw).averageScore).toBe(0.21);
   expect(
-    v25AverageScore({ answerInfoDTOList: [{ topicNumber: 1, dispTitle: '1', gradeAvgScore: 0 }] }),
+    v25QuestionReport({ answerInfoDTOList: [{ topicNumber: 1, dispTitle: '1', gradeAvgScore: 0 }] })
+      .averageScore,
   ).toBe(0);
   expect(
-    v25AverageScore({
+    v25QuestionReport({
       answerInfoDTOList: [...raw.answerInfoDTOList, { topicNumber: 3, dispTitle: '3' }],
-    }),
+    }).averageScore,
   ).toBeUndefined();
   expect(
-    v25AverageScore({ answerInfoDTOList: [raw.answerInfoDTOList[0], raw.answerInfoDTOList[0]] }),
+    v25QuestionReport({ answerInfoDTOList: [raw.answerInfoDTOList[0], raw.answerInfoDTOList[0]] })
+      .averageScore,
   ).toBeUndefined();
-  expect(v25AverageScore({ answerInfoDTOList: [] })).toBeUndefined();
+  expect(v25QuestionReport({ answerInfoDTOList: [] }).averageScore).toBeUndefined();
 });
 it('does not load the removed subject-level knowledge and level-trend cards', async () => {
   const request = jest.fn();
@@ -150,12 +151,57 @@ it('does not request a disabled level trend or invent class ranks', async () => 
   expect(result[0].radar).toBeDefined();
   expect(result[0].highlights).toBeUndefined();
 });
-it('preserves zero question scores and matches sheet metadata by topic ID', () => {
-  const questions = v25Questions(
+
+it('loads authorized reports concurrently and keeps display and fallback order', async () => {
+  let active = 0;
+  let peak = 0;
+  const request = jest.fn(async (path: string) => {
+    peak = Math.max(peak, ++active);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    active--;
+    if (path === 'exam/getLevelTrend') return { list: [{ dataList: [] }] };
+    if (path === 'exam/getStandardTrend') throw new ProviderError('NETWORK', 'fictional');
+    if (path === 'exam/getScoreRateTrend') throw new ProviderError('RESTRICTED', 'fictional');
+    return { list: [{ subjectName: '虚构语文', thisLevel: 1, mediumLevel: 0 }] };
+  });
+  const opened = {
+    ...plan,
+    permissions: { ...permissions, showScoreRateTrendFlag: true, myScoringRate: true },
+  };
+  const context = {
+    examId: 'fictional',
+    start: '1',
+    end: '2',
+    setLevel: true,
+    standard: true,
+    subjectCount: 3,
+  };
+  const sections = await v25Sections(request, opened, context);
+  expect(peak).toBe(4);
+  expect(sections.map((section) => section.id)).toEqual([
+    'zhixue-v25-level-trend',
+    'zhixue-v25-unavailable-1',
+    'zhixue-subject-balance',
+  ]);
+
+  request.mockRejectedValueOnce(new ProviderError('SESSION_EXPIRED', 'fictional'));
+  await expect(v25Sections(request, opened, context)).rejects.toMatchObject({
+    code: 'SESSION_EXPIRED',
+  });
+
+  const controller = new AbortController();
+  const pending = v25Sections(request, opened, context, controller.signal);
+  controller.abort();
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+});
+
+it('preserves zero question scores and matches the first sheet record by topic ID', () => {
+  const { questions } = v25QuestionReport(
     { answerInfoDTOList: [{ topicNumber: 2, dispTitle: '2', score: 0, standardScore: 4 }] },
     [
       { id: '1', label: '1', kind: 'subjective' },
       { id: '2', label: '2', kind: 'objective', myAnswer: 'B' },
+      { id: '2', label: '2', kind: 'objective', myAnswer: 'D' },
     ],
   );
   expect(questions).toEqual([

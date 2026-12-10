@@ -1,11 +1,20 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams, useNavigation } from 'expo-router';
 import { Image, View } from 'react-native';
 import { Button, RadioButton, Text } from 'react-native-paper';
 import { useAccounts } from '@/src/accounts-context';
 import { withAccount } from '@/src/services/accounts';
+import { accountQueryKeys } from '@/src/services/queries';
+import { radius } from '@/src/theme';
 import { Screen, Header, Body, Card, ErrorCard, LoadingState, backOrHome } from '@/src/ui';
+
+interface ClaimSelection {
+  accountId: string;
+  revision: string;
+  examId: string;
+  studentCode: string;
+}
 
 export default function Claim() {
   const { accountId, examId, examName, studentCodes } = useLocalSearchParams<{
@@ -16,6 +25,8 @@ export default function Claim() {
   }>();
   const { accounts } = useAccounts();
   const account = accounts.find((item) => item.id === accountId);
+  const revision = account?.revision;
+  const navigation = useNavigation();
   const queryClient = useQueryClient();
   let codes: string[] = [];
   try {
@@ -26,8 +37,8 @@ export default function Claim() {
     codes = [];
   }
   const query = useQuery({
-    queryKey: ['account', accountId, account?.revision, 'claim-candidates', examId, codes],
-    enabled: !!accountId && !!account?.revision && !!examId && codes.length > 0,
+    queryKey: ['account', accountId, revision, 'claim-candidates', examId, codes],
+    enabled: !!accountId && !!revision && !!examId && codes.length > 0,
     queryFn: ({ signal }) =>
       withAccount(
         accountId!,
@@ -36,25 +47,43 @@ export default function Claim() {
             ? provider.getClaimCandidates(session, examId!, codes, { signal: requestSignal })
             : Promise.resolve([]),
         signal,
+        revision,
       ),
   });
   const claim = useMutation({
-    mutationFn: (studentCode: string) =>
+    mutationFn: ({ accountId, revision, examId, studentCode }: ClaimSelection) =>
       withAccount(
-        accountId!,
+        accountId,
         (provider, session, requestSignal) =>
           provider.claimExam
-            ? provider.claimExam(session, examId!, studentCode, { signal: requestSignal })
+            ? provider.claimExam(session, examId, studentCode, { signal: requestSignal })
             : Promise.reject(new Error('该平台不支持考试认领')),
         undefined,
+        revision,
       ),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['account', accountId] });
-      backOrHome();
-    },
+    onSuccess: (_result, { accountId, revision, examId }) =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: accountQueryKeys.exams(accountId, revision) }),
+        queryClient.invalidateQueries({
+          queryKey: accountQueryKeys.unclaimedExams(accountId, revision),
+          exact: true,
+        }),
+        queryClient.invalidateQueries({
+          queryKey: accountQueryKeys.result(accountId, revision, examId),
+          exact: true,
+        }),
+      ]),
   });
-  const [selected, setSelected] = useState('');
-  if (query.isPending)
+  const [selection, setSelection] = useState<ClaimSelection>();
+  const selected =
+    selection &&
+    selection.accountId === accountId &&
+    selection.revision === revision &&
+    selection.examId === examId &&
+    query.data?.some((candidate) => candidate.studentCode === selection.studentCode)
+      ? selection
+      : undefined;
+  if (query.isLoading)
     return (
       <Screen>
         <Header title="认领考试" back />
@@ -71,24 +100,42 @@ export default function Claim() {
       </Screen>
     );
   function confirm() {
-    if (!selected) return;
-    claim.mutate(selected);
+    if (!selected || claim.isPending) return;
+    claim.mutate(selected, {
+      onSuccess: () => {
+        if (navigation.isFocused()) backOrHome();
+      },
+    });
   }
   return (
     <Screen>
       <Header title="认领考试" back />
       <Body>
         <Card>
-          <Text variant="titleMedium">{examName}</Text>
-          <Text>请选择属于本人的考号，再确认认领。</Text>
+          <Text variant="titleMedium" style={{ fontWeight: '700' }}>
+            {examName}
+          </Text>
+          {query.data?.length ? (
+            <Text variant="bodySmall" style={{ opacity: 0.72 }}>
+              请选择属于本人的考号，再确认认领。
+            </Text>
+          ) : null}
           {query.data?.length ? (
             query.data.map((candidate) => (
               <View key={candidate.studentCode} style={{ gap: 8 }}>
                 <RadioButton.Item
                   label={`考号：${candidate.studentCode}`}
                   value={candidate.studentCode}
-                  status={selected === candidate.studentCode ? 'checked' : 'unchecked'}
-                  onPress={() => setSelected(candidate.studentCode)}
+                  status={selected?.studentCode === candidate.studentCode ? 'checked' : 'unchecked'}
+                  onPress={() => {
+                    if (accountId && revision && examId)
+                      setSelection({
+                        accountId,
+                        revision,
+                        examId,
+                        studentCode: candidate.studentCode,
+                      });
+                  }}
                 />
                 {candidate.url ? (
                   <Image
@@ -100,10 +147,13 @@ export default function Claim() {
               </View>
             ))
           ) : (
-            <Text>平台没有返回可核对的候选答题卡。</Text>
+            <Text>
+              {account && examId ? '平台没有返回可核对的候选答题卡。' : '账号或考试已不可用。'}
+            </Text>
           )}
           <Button
             mode="contained"
+            style={{ borderRadius: radius.md }}
             disabled={!selected || claim.isPending}
             loading={claim.isPending}
             onPress={confirm}

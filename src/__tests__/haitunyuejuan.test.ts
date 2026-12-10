@@ -310,14 +310,88 @@ describe('海豚阅卷 Provider（无网络，虚构数据）', () => {
     });
   });
 
-  it('getExamList 按每页 5 场内存切片', async () => {
-    const { provider } = setup(standardRoutes());
+  it('后续页沿用首屏快照，列表变动时不漏考，刷新首屏才换快照', async () => {
+    const current = { match: '/exams?', body: okEnvelope(exams) };
+    const { provider, transport } = setup(standardRoutes([current]));
     const page1 = await provider.getExamList(freshSession());
+    current.body = okEnvelope(exams.slice(1));
     const page2 = await provider.getExamList(freshSession(), { offset: 5 });
     expect(page1).toHaveLength(5);
     expect(page2).toHaveLength(1);
     expect(page1[0]).toMatchObject({ id: '9001', name: '虚构月考一', date: '2026-10-05' });
     expect(page2[0].id).toBe('9006');
+    await expect(provider.getExamList(freshSession(), { offset: 6 })).resolves.toEqual([]);
+    expect(transport).toHaveBeenCalledTimes(1);
+
+    // 查看成绩仍实时核对考试归属，也不替换正在浏览的分页快照。
+    await expect(provider.getExamResult(freshSession(), '9001')).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    await expect(provider.getExamList(freshSession(), { offset: 5 })).resolves.toEqual(page2);
+    expect(transport).toHaveBeenCalledTimes(3);
+
+    await expect(provider.getExamList(freshSession())).resolves.toEqual([
+      ...page1.slice(1),
+      ...page2,
+    ]);
+    await expect(provider.getExamList(freshSession(), { offset: 5 })).resolves.toEqual([]);
+    expect(transport).toHaveBeenCalledTimes(4);
+  });
+
+  it('按账号、会话和绑定学生隔离列表快照，过期后不读缓存', async () => {
+    const otherExams = exams.map((exam) => ({ ...exam, examId: exam.examId + 10 }));
+    const { provider, transport } = setup(
+      standardRoutes([{ match: '/exams?studentBindingId=21', body: okEnvelope(otherExams) }]),
+    );
+    const session = freshSession();
+    await provider.getExamList(session);
+    const secondBinding = {
+      ...session,
+      providerContext: { ...session.providerContext, bindingId: '21', studentId: '310' },
+    };
+    const rotatedSession = freshSession('b'.repeat(40));
+    const secondAccount = { ...session, accountId: 'fictional-other' };
+
+    expect((await provider.getExamList(secondBinding, { offset: 5 }))[0]?.id).toBe('9016');
+    expect((await provider.getExamList(rotatedSession, { offset: 5 }))[0]?.id).toBe('9006');
+    expect((await provider.getExamList(secondAccount, { offset: 5 }))[0]?.id).toBe('9006');
+    expect((await provider.getExamList(session, { offset: 5 }))[0]?.id).toBe('9006');
+    await expect(
+      provider.getExamList({ ...session, expiresAt: 0 }, { offset: 5 }),
+    ).rejects.toMatchObject({
+      code: 'SESSION_EXPIRED',
+    });
+    expect(transport).toHaveBeenCalledTimes(4);
+  });
+
+  it('并发首屏响应乱序时，较旧请求不覆盖较新快照', async () => {
+    const latest = exams.map((exam) => ({ ...exam, examId: exam.examId + 10 }));
+    const { provider, transport } = setup(
+      standardRoutes([{ match: '/exams?', body: okEnvelope(latest) }]),
+    );
+    let reply!: (response: Response) => void;
+    transport.mockReturnValueOnce(
+      new Promise<Response>((resolve) => {
+        reply = resolve;
+      }),
+    );
+    const previous = provider.getExamList(freshSession());
+    await expect(provider.getExamList(freshSession())).resolves.toMatchObject([
+      { id: '9011' },
+      { id: '9012' },
+      { id: '9013' },
+      { id: '9014' },
+      { id: '9015' },
+    ]);
+    reply({
+      status: 200,
+      headers: { get: () => null },
+      json: async () => okEnvelope(exams),
+    } as unknown as Response);
+    await previous;
+
+    expect((await provider.getExamList(freshSession(), { offset: 5 }))[0]?.id).toBe('9016');
+    expect(transport).toHaveBeenCalledTimes(2);
   });
 
   it('getExamResult：总分汇总行映射总分与名次，科目行映射分数与班级/年级均分', async () => {
@@ -360,6 +434,15 @@ describe('海豚阅卷 Provider（无网络，虚构数据）', () => {
     const { provider } = setup(standardRoutes([{ match: '/subjects?', body: okEnvelope(rows) }]));
     const result = await provider.getExamResult(freshSession(), '9001');
     expect(result.maxTotalScore).toBe(250);
+  });
+
+  it('只有总分汇总行时保留缺失的满分', async () => {
+    const rows = [{ ...subjectRows[0], fullScore: null }];
+    const { provider } = setup(standardRoutes([{ match: '/subjects?', body: okEnvelope(rows) }]));
+    const result = await provider.getExamResult(freshSession(), '9001');
+    expect(result.totalScore).toBe(200);
+    expect(result.maxTotalScore).toBeUndefined();
+    expect(result.subjects).toEqual([]);
   });
 
   it('击败率缺失或异常时不推算总人数，名次保持原值', async () => {
@@ -540,6 +623,23 @@ describe('海豚阅卷 Provider（无网络，虚构数据）', () => {
     expect(sheets[0].headers).toBeUndefined();
     const [call] = transport.mock.calls as unknown as [[string, RequestInit]];
     expect(call[0]).toContain('/papers/8101/answer-sheet?studentBindingId=22&studentId=311');
+  });
+
+  it('答题卡冷查询先核对考试科目，其他考试的缓存不能替代该校验', async () => {
+    const { provider, transport } = setup(
+      standardRoutes([
+        { match: '/subjects', body: okEnvelope(subjectRows) },
+        { match: '/answer-sheet', body: okEnvelope(answerSheet) },
+      ]),
+    );
+    await expect(
+      provider.getAnswerSheets!(freshSession(), '9002', '8101', cachedResult()),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(transport.mock.calls[0][0]).toContain('/exams/9002/subjects');
+    await expect(provider.getAnswerSheets!(freshSession(), '9001', '8101')).resolves.toHaveLength(
+      2,
+    );
   });
 
   it('答题卡直链只为平台自有域名升级 https，其他地址保持平台下发的原样', async () => {

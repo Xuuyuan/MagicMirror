@@ -11,12 +11,17 @@ import {
 import type { ProviderRequestOptions, ScoreProvider } from './types';
 import { requestWithTimeout, throwIfAborted, type FetchTransport } from '../services/http';
 import { numericScore, parseValidated } from './codec';
-import { diagnosticEndpoint, recordDiagnostic } from '../services/diagnostics';
+import {
+  diagnosticEndpoint,
+  diagnosticVirtualState,
+  recordDiagnostic,
+} from '../services/diagnostics';
 
 // numericScore 与编解码原语收拢在共享模块；这里重新导出，供测试直接引用。
 export { numericScore } from './codec';
 
 const host = 'https://hfs-be.yunxiao.com';
+const overviewV4Path = '/v4/exam/overview';
 const id = z.union([z.string().min(1), z.number().int().safe().nonnegative()]);
 const tokenSchema = z.string().regex(/^[A-Za-z0-9._~+=/-]+$/);
 const numeric = z.preprocess(
@@ -426,6 +431,11 @@ function displayableRank(value: string | null | undefined): string | undefined {
 function overviewRoute(examId: string): string {
   return `/v3/exam/${encodeURIComponent(examId)}/overview`;
 }
+class LegacyOverviewRequired extends ProviderError {
+  constructor() {
+    super('NOT_FOUND', '该接口暂未提供数据');
+  }
+}
 function answerPictureRoute(examId: string, paperId: string, pid: string): string {
   return `/v3/exam/${encodeURIComponent(examId)}/papers/${encodeURIComponent(paperId)}/answer-picture?pid=${encodeURIComponent(pid)}`;
 }
@@ -482,17 +492,18 @@ export function createHaofenshuProvider(
   const archivesTtlMs = 15 * 60_000;
   const archivesCache = new Map<string, { data: z.infer<typeof archivesSchema>; at: number }>();
   /** 当前学生是账号级服务端状态（官方 App 也能改），会话令牌相同不代表数据相同。 */
-  function archivesKey(session: AuthSession): string {
-    return `${session.accessToken}:${session.providerContext?.['studentId'] ?? ''}`;
+  function archivesKey(session: AuthSession, studentId: string | undefined): string {
+    return JSON.stringify([session.accessToken, studentId]);
   }
   function archivesFor(
     session: AuthSession,
+    studentId: string | undefined,
   ): { data: z.infer<typeof archivesSchema>; at: number } | undefined {
-    const cached = archivesCache.get(archivesKey(session));
+    const cached = archivesCache.get(archivesKey(session, studentId));
     return cached !== undefined && Date.now() - cached.at <= archivesTtlMs ? cached : undefined;
   }
   function dropArchives(session: AuthSession): void {
-    archivesCache.delete(archivesKey(session));
+    archivesCache.delete(archivesKey(session, session.providerContext?.studentId));
   }
   // 统一按官方 H5（mobile.haofenshu.com 页面）的形态请求：浏览器 UA 尾缀 HFS_XS/HFS_JZ（Constants.java：W=HFS_XS，X=HFS_JZ）
   // + hfs-token + 浏览器请求头。实测同一会话下，H5 形态登录创建的会话只接受 H5 形态请求。
@@ -552,12 +563,14 @@ export function createHaofenshuProvider(
           'UNSUPPORTED',
           '请求受到访问或频率限制，请停止请求并在官方 App 检查',
         );
+      const isV4Overview = route.startsWith(overviewV4Path + '?');
+      if (isV4Overview && [405, 501].includes(response.status)) throw new LegacyOverviewRequired();
       if (response.status !== 200)
         throw new ProviderError('NETWORK', '好分数服务请求失败', response.status >= 500);
       const body = parse(envelope, await response.json(), '响应');
       recordDiagnostic({
         at: new Date().toISOString(),
-        endpoint: `${providerId}/${diagnosticEndpoint(host + route) ?? 'response'}`,
+        endpoint: `${providerId}/${diagnosticEndpoint(host + route)}`,
         outcome:
           body.msg !== undefined && /锁定|风险/.test(body.msg)
             ? 'risk-rejected'
@@ -575,6 +588,11 @@ export function createHaofenshuProvider(
         if (route.startsWith('/v4/exam/archives?')) return { list: [] };
         // code=1 是「成功但没有数据」（官方 isSuccess 含 1）：未绑定孩子的家长在关联列表上就是这一形态。
         if (route.startsWith('/v2/user-center/related-students')) return [];
+        if (
+          isV4Overview &&
+          /^(?:ok|success|成功|请求成功|暂无数据)?$/i.test(body.msg?.trim() ?? '')
+        )
+          throw new LegacyOverviewRequired();
         throw new ProviderError('NOT_FOUND', '该接口暂未提供数据');
       }
       if (body.code !== 0) throw businessError(body.code, body.msg);
@@ -589,18 +607,33 @@ export function createHaofenshuProvider(
   /** 拉取考试档案（按会话隔离的 15 分钟内存缓存）；分页切片与排名展示串共用这一份数据，避免翻页重复请求。 */
   async function fetchArchives(
     session: AuthSession,
+    studentId: string | undefined,
     options?: ProviderRequestOptions,
-  ): Promise<z.infer<typeof archivesSchema>> {
-    const cached = archivesFor(session);
-    if (cached !== undefined) return cached.data;
+    allowStaleRanks = false,
+  ): Promise<z.infer<typeof archivesSchema> | undefined> {
+    const cached = archivesFor(session, studentId);
+    if (cached !== undefined) {
+      if (allowStaleRanks) await checkReportStudent(session, studentId, options);
+      return cached.data;
+    }
     // 每次真正发起考试档案请求前先访问一次官方配置接口；命中本地缓存时不重复探测。
-    await probeRestriction(session, options);
-    const data = parse(
-      archivesSchema,
-      await request(session, '/v4/exam/archives?grade=', { signal: options?.signal }),
-      '考试档案',
-    );
-    archivesCache.set(archivesKey(session), { data, at: Date.now() });
+    let data: z.infer<typeof archivesSchema>;
+    try {
+      await probeRestriction(session, options);
+      data = parse(
+        archivesSchema,
+        await request(session, '/v4/exam/archives?grade=', { signal: options?.signal }),
+        '考试档案',
+      );
+    } catch (error) {
+      throwIfAborted(options?.signal);
+      if (!allowStaleRanks) throw error;
+      // 总览已取得，只有同一学生的旧档案可用作可选排名来源。
+      await checkReportStudent(session, studentId, options);
+      return archivesCache.get(archivesKey(session, studentId))?.data;
+    }
+    await checkReportStudent(session, studentId, options);
+    archivesCache.set(archivesKey(session, studentId), { data, at: Date.now() });
     // 会话是低频长命对象，正常不会积累；超过上限时清理最旧的，防御异常使用方式。
     if (archivesCache.size > 8)
       for (const key of [...archivesCache.keys()].slice(0, archivesCache.size - 8))
@@ -628,6 +661,7 @@ export function createHaofenshuProvider(
   async function currentStudentId(
     session: AuthSession,
     options?: ProviderRequestOptions,
+    required = false,
   ): Promise<string | undefined> {
     try {
       const data = parse(
@@ -639,12 +673,44 @@ export function createHaofenshuProvider(
     } catch (error) {
       throwIfAborted(options?.signal);
       if (
-        error instanceof ProviderError &&
-        (error.code === 'SESSION_EXPIRED' || error.code === 'RESTRICTED')
+        required ||
+        (error instanceof ProviderError &&
+          (error.code === 'SESSION_EXPIRED' || error.code === 'RESTRICTED'))
       )
         throw error;
       return undefined;
     }
+  }
+
+  async function reportStudent(
+    session: AuthSession,
+    options?: ProviderRequestOptions,
+  ): Promise<string | undefined> {
+    const saved = session.providerContext?.studentId;
+    if (roleType !== 2) return saved;
+    const actual = await currentStudentId(session, options, true);
+    if (saved !== undefined && saved !== actual) {
+      dropArchives(session);
+      throw new ProviderError('RESTRICTED', '官方当前学生已变化，请切换学生或重新登录');
+    }
+    return actual;
+  }
+
+  async function checkReportStudent(
+    session: AuthSession,
+    studentId: string | undefined,
+    options?: ProviderRequestOptions,
+  ): Promise<void> {
+    if (roleType !== 2) return;
+    if ((await reportStudent(session, options)) !== studentId) {
+      archivesCache.delete(archivesKey(session, studentId));
+      throw new ProviderError('RESTRICTED', '官方当前学生已变化，请切换学生或重新登录');
+    }
+  }
+
+  function accountResult(session: AuthSession, result?: ExamResult): ExamResult | undefined {
+    // 旧家长会话未固定学生，不能证明已有总览属于刚核对的学生。
+    return roleType === 2 && !session.providerContext?.studentId ? undefined : result;
   }
 
   return {
@@ -681,13 +747,18 @@ export function createHaofenshuProvider(
       );
       if (!snapshot.linkedStudent)
         throw new ProviderError('UNSUPPORTED', '请先在官方 App 绑定学生');
+      if (
+        session.providerContext?.studentId &&
+        studentIdText(snapshot.linkedStudent.studentId) !== session.providerContext.studentId
+      )
+        throw new ProviderError('RESTRICTED', '官方当前学生已变化，请切换学生或重新登录');
       // H5 判断"是否绑定学生"用的是严格相等 linkedStudent.isVirtual === 2；记录实际值与类型，便于对照页面表现。
       recordDiagnostic({
         at: new Date().toISOString(),
         source: 'provider',
         endpoint: 'hfs/bootstrap',
         outcome: 'bootstrap',
-        detail: `linked=yes isVirtual=${String(snapshot.linkedStudent.isVirtual)}(${typeof snapshot.linkedStudent.isVirtual}) roleType=${String(snapshot.roleType)}`,
+        detail: `linked=yes isVirtual=${diagnosticVirtualState(snapshot.linkedStudent.isVirtual)} roleType=${roleType}`,
       });
       return {
         url: 'https://mobile.haofenshu.com/uni_modules/hfs-fe-uni-module/examPages/examRecord/index?isHFSVIPMember=false',
@@ -809,26 +880,33 @@ export function createHaofenshuProvider(
       const start = page.offset ?? 0;
       if (!Number.isSafeInteger(start) || start < 0)
         throw new ProviderError('UNKNOWN', '分页参数无效');
-      const data = await fetchArchives(session, options);
-      // 档案无分页参数，官方一次下发全部；本端在内存缓存上切片成每页 5 场，翻页不再发请求。
-      // 档案按时间正序返回，与 v3 列表一致改为新考试在前。
-      const ordered = [...data.list].reverse();
-      return ordered.slice(start, start + 5).map((exam) => ({
-        id: String(exam.examId),
-        name: exam.name,
-        date: exam.eventTime === undefined ? undefined : formatExamDate(exam.eventTime),
-        ...(exam.type !== undefined && exam.type !== '' ? { category: exam.type } : {}),
-        ...(exam.paperCount !== undefined ? { subjectCount: exam.paperCount } : {}),
-      }));
+      const studentId = await reportStudent(session, options);
+      const data = await fetchArchives(session, studentId, options);
+      // 档案无分页参数，官方一次下发全部；本端在内存缓存上切片成每页 5 场。
+      // 先从旧到新的档案尾部截取当前页，再将页内顺序改为新考试在前。
+      const exams = data?.list ?? [];
+      const end = Math.max(0, exams.length - start);
+      const first = Math.max(0, end - 5);
+      return exams
+        .slice(first, end)
+        .reverse()
+        .map((exam) => ({
+          id: String(exam.examId),
+          name: exam.name,
+          date: exam.eventTime === undefined ? undefined : formatExamDate(exam.eventTime),
+          ...(exam.type !== undefined && exam.type !== '' ? { category: exam.type } : {}),
+          ...(exam.paperCount !== undefined ? { subjectCount: exam.paperCount } : {}),
+        }));
     },
     async getExamResult(session, examId, options?: ProviderRequestOptions) {
       if (!/^[A-Za-z0-9_-]+$/.test(examId)) throw new ProviderError('NOT_FOUND', '考试标识无效');
+      const studentId = await reportStudent(session, options);
       // 官方 H5 学科分析链路以 v4 总览为主；旧 v3 总览只作为兼容降级。
       let data: Overview;
       try {
         const v4 = parse(
           v4OverviewSchema,
-          await request(session, `/v4/exam/overview?examId=${encodeURIComponent(examId)}`, {
+          await request(session, `${overviewV4Path}?examId=${encodeURIComponent(examId)}`, {
             signal: options?.signal,
           }),
           '考试总览',
@@ -836,7 +914,7 @@ export function createHaofenshuProvider(
         data = normalizeV4Overview(v4);
       } catch (error) {
         throwIfAborted(options?.signal);
-        if (error instanceof ProviderError && error.code === 'SESSION_EXPIRED') throw error;
+        if (!(error instanceof LegacyOverviewRequired)) throw error;
         data = parse(
           overviewSchema,
           await request(session, overviewRoute(examId), { signal: options?.signal }),
@@ -847,14 +925,7 @@ export function createHaofenshuProvider(
         throw new ProviderError('UNKNOWN', '返回的考试与所选考试不一致');
       // 排名展示串优先取考试档案（v4，官方最新展示，通常比 overview 更精细），overview 的 rankS 作回退；
       // 数值字段 classRank/gradeRank/groupRank 恒为 -1 哨兵，不采用；都不给的范围保持缺省，不编造名次。
-      let archives: z.infer<typeof archivesSchema> | undefined;
-      try {
-        archives = await fetchArchives(session, options);
-      } catch {
-        throwIfAborted(options?.signal);
-        // 档案是可选补充；补拉失败使用同一会话旧缓存，仍可展示已取得的 overview。
-        archives = archivesCache.get(archivesKey(session))?.data;
-      }
+      const archives = await fetchArchives(session, studentId, options, true);
       const entry = archives?.list.find((exam) => String(exam.examId) === examId);
       // 档案还按科目带单科排名（papers[].list[].id 即该科 pid）；屏蔽（**）的串不进入上下文。
       const paperRanks = new Map<
@@ -968,8 +1039,10 @@ export function createHaofenshuProvider(
       cachedResult,
       options?: ProviderRequestOptions,
     ) {
-      const cached = cachedPaper(cachedResult, examId, subjectId);
-      if (cachedResult?.examId === examId && !cached)
+      const studentId = await reportStudent(session, options);
+      const result = accountResult(session, cachedResult);
+      const cached = cachedPaper(result, examId, subjectId);
+      if (result?.examId === examId && !cached)
         throw new ProviderError('NOT_FOUND', '该科目暂无成绩');
       let item: Paper | undefined;
       let pid: string | undefined;
@@ -1009,7 +1082,8 @@ export function createHaofenshuProvider(
         (stat): stat is { scope: string; participantCount: number } =>
           stat.participantCount !== undefined,
       );
-      if (!pid)
+      if (!pid) {
+        if (!cached) await checkReportStudent(session, studentId, options);
         return {
           subjectId,
           subject: paperName(item),
@@ -1017,6 +1091,7 @@ export function createHaofenshuProvider(
           maxScore: item.manfen,
           ...(statistics.length ? { statistics } : {}),
         };
+      }
       const picture = parse(
         answerPictureSchema,
         await request(session, answerPictureRoute(examId, subjectId, pid), {
@@ -1024,6 +1099,7 @@ export function createHaofenshuProvider(
         }),
         '科目题目',
       );
+      await checkReportStudent(session, studentId, options);
       // type：1=主观题，2=客观题（客观题才带 myAnswer/answer；主观题的作答在答题卡图片里）。
       const questions: QuestionScore[] = (picture.questions ?? []).map((question) => ({
         id: String(question.id),
@@ -1062,9 +1138,11 @@ export function createHaofenshuProvider(
       cachedResult,
       options?: ProviderRequestOptions,
     ) {
+      const studentId = await reportStudent(session, options);
+      const result = accountResult(session, cachedResult);
       const sheets: AnswerSheet[] = [];
-      const cached = cachedPaper(cachedResult, examId, subjectId);
-      if (cachedResult?.examId === examId && !cached) return sheets;
+      const cached = cachedPaper(result, examId, subjectId);
+      if (result?.examId === examId && !cached) return sheets;
       let paper: Paper | undefined;
       let pid: string | undefined;
       if (cached) {
@@ -1087,6 +1165,7 @@ export function createHaofenshuProvider(
         }),
         '答题卡',
       );
+      await checkReportStudent(session, studentId, options);
       for (const url of data.url ?? [])
         sheets.push({
           subject: paperName(paper),

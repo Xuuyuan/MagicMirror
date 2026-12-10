@@ -64,6 +64,7 @@ const responseSchema = z.object({
   showSingleTopicScore: z.boolean().optional(),
   examType: z.string().optional(),
 });
+const imageResponseSchema = responseSchema.pick({ sheetImages: true });
 
 function parse<T>(schema: z.ZodType<T>, value: unknown, section: string): T {
   const result = schema.safeParse(value);
@@ -287,12 +288,17 @@ export function zhixueQuestionAnswers(
 }
 
 /** Raw scans only. The website draws score/stroke annotations separately. */
-export function zhixueSheets(raw: unknown, subjectId: string, subject: string): AnswerSheet[] {
-  const data = parse(responseSchema, raw, '响应');
-  if (data.sheetImages == null || data.sheetImages === '') return [];
+export function zhixueSheets(
+  raw: unknown,
+  subjectId: string,
+  subject: string,
+  version: 'legacy' | 'v25' = 'legacy',
+): AnswerSheet[] {
+  const data = parse(imageResponseSchema, raw, '响应');
+  if (version === 'legacy' && (data.sheetImages == null || data.sheetImages === '')) return [];
   const images = parse(
     z.array(z.string().url()).max(1000),
-    json(data.sheetImages, 'sheetImages'),
+    version === 'v25' ? data.sheetImages : json(data.sheetImages, 'sheetImages'),
     '图片列表',
   );
   return images.map((value) => {

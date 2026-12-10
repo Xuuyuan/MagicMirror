@@ -75,7 +75,12 @@ const examsSchema = z.array(
     beginTime: z.string().optional(),
   }),
 );
+interface ExamListSnapshot {
+  exams?: z.infer<typeof examsSchema>;
+  latestRequest?: symbol;
+}
 const subjectRowSchema = z.object({
+  examId: z.number().int().optional(),
   subjectId: z.number().int(),
   subjectName: z.string(),
   score: z.string(),
@@ -191,6 +196,7 @@ export function createHaitunyuejuanProvider(options: HaitunyuejuanOptions = {}):
   const transport: FetchTransport = options.transport ?? ((...args) => fetch(...args));
   // 弱引用让注销后的会话立即本地失效，而不必长期持有 token。
   const revoked = new WeakSet<AuthSession>();
+  const examSnapshots = new Map<string, ExamListSnapshot>();
 
   function assertSession(session: AuthSession): void {
     if (
@@ -260,6 +266,48 @@ export function createHaitunyuejuanProvider(options: HaitunyuejuanOptions = {}):
       // 不向调用方透出网络异常原文或响应内容。
       throw new ProviderError('NETWORK', '海豚阅卷请求失败或超时', true);
     }
+  }
+
+  function examListKey(session: AuthSession): string {
+    return JSON.stringify([
+      session.accountId,
+      session.accessToken,
+      session.providerContext?.bindingId,
+      session.providerContext?.studentId,
+    ]);
+  }
+
+  async function readExams(session: AuthSession, options?: ProviderRequestOptions) {
+    const response = await request(session, withQuery(session, '/api/student/v1/exams'), {
+      signal: options?.signal,
+    });
+    return parse(examsSchema, response.data, '考试列表');
+  }
+
+  async function examsForPage(
+    session: AuthSession,
+    start: number,
+    options?: ProviderRequestOptions,
+  ) {
+    throwIfAborted(options?.signal);
+    contextBinding(session);
+    const key = examListKey(session);
+    const snapshot: ExamListSnapshot = examSnapshots.get(key) ?? {};
+    examSnapshots.delete(key);
+    examSnapshots.set(key, snapshot);
+    if (examSnapshots.size > 8) {
+      const oldest = examSnapshots.keys().next();
+      if (!oldest.done) examSnapshots.delete(oldest.value);
+    }
+    // 首屏始终刷新，后续偏移量沿用同一份顺序，避免平台列表变化时漏考。
+    if (start > 0 && snapshot.exams) return snapshot.exams;
+    const requestId = Symbol();
+    snapshot.latestRequest = requestId;
+    const exams = await readExams(session, options);
+    throwIfAborted(options?.signal);
+    assertSession(session);
+    if (snapshot.latestRequest === requestId) snapshot.exams = exams;
+    return exams;
   }
 
   function sessionFromLogin(
@@ -410,15 +458,7 @@ export function createHaitunyuejuanProvider(options: HaitunyuejuanOptions = {}):
       const start = page.offset ?? 0;
       if (!Number.isSafeInteger(start) || start < 0)
         throw new ProviderError('UNKNOWN', '分页参数无效');
-      const exams = parse(
-        examsSchema,
-        (
-          await request(session, withQuery(session, '/api/student/v1/exams'), {
-            signal: options?.signal,
-          })
-        ).data,
-        '考试列表',
-      );
+      const exams = await examsForPage(session, start, options);
       return exams.slice(start, start + examPageSize).map((exam) => ({
         id: String(exam.examId),
         name: exam.examName,
@@ -428,9 +468,7 @@ export function createHaitunyuejuanProvider(options: HaitunyuejuanOptions = {}):
     async getExamResult(session, examId, options?: ProviderRequestOptions) {
       if (!numericId(examId)) throw new ProviderError('NOT_FOUND', '考试标识无效');
       const [exams, rows] = await Promise.all([
-        request(session, withQuery(session, '/api/student/v1/exams'), {
-          signal: options?.signal,
-        }).then((body) => parse(examsSchema, body.data, '考试列表')),
+        readExams(session, options),
         request(
           session,
           withQuery(session, `/api/student/v1/exams/${encodeURIComponent(examId)}/subjects`),
@@ -478,7 +516,8 @@ export function createHaitunyuejuanProvider(options: HaitunyuejuanOptions = {}):
       // 平台不总在汇总行给满分；各科满分都有值时按官方语义取加和。
       const maxTotalScore =
         total?.fullScore ??
-        (subjects.every((row) => typeof row.fullScore === 'number' && row.fullScore > 0)
+        (subjects.length > 0 &&
+        subjects.every((row) => typeof row.fullScore === 'number' && row.fullScore > 0)
           ? subjects.reduce((sum, row) => sum + (row.fullScore ?? 0), 0)
           : undefined);
       return {
@@ -604,7 +643,30 @@ export function createHaitunyuejuanProvider(options: HaitunyuejuanOptions = {}):
       cachedResult,
       options?: ProviderRequestOptions,
     ) {
-      if (!numericId(subjectId)) throw new ProviderError('NOT_FOUND', '科目标识无效');
+      if (!numericId(examId) || !numericId(subjectId) || Number(subjectId) === 0)
+        throw new ProviderError('NOT_FOUND', '考试或科目标识无效');
+      const subject =
+        cachedResult?.examId === examId
+          ? cachedResult.subjects.find((item) => item.id === subjectId)?.subject
+          : parse(
+              z.array(subjectRowSchema),
+              (
+                await request(
+                  session,
+                  withQuery(
+                    session,
+                    `/api/student/v1/exams/${encodeURIComponent(examId)}/subjects`,
+                  ),
+                  { signal: options?.signal },
+                )
+              ).data,
+              '科目成绩',
+            ).find(
+              (row) =>
+                (row.examId === undefined || String(row.examId) === examId) &&
+                String(row.subjectId) === subjectId,
+            )?.subjectName;
+      if (!subject) throw new ProviderError('NOT_FOUND', '该考试未提供此科目');
       const data = parse(
         answerSheetDataSchema,
         (
@@ -619,8 +681,6 @@ export function createHaitunyuejuanProvider(options: HaitunyuejuanOptions = {}):
         ).data,
         '答题卡',
       );
-      const subject =
-        cachedResult?.subjects.find((item) => item.id === subjectId)?.subject ?? subjectId;
       return data.imgs.map((url) => ({
         subject,
         subjectId,
@@ -629,6 +689,7 @@ export function createHaitunyuejuanProvider(options: HaitunyuejuanOptions = {}):
       }));
     },
     async logout(session) {
+      examSnapshots.delete(examListKey(session));
       revoked.add(session);
     },
   };

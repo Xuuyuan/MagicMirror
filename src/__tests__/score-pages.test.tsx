@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 import { act, type ReactNode } from 'react';
 import Result from '../../app/result';
-import { ExamMeta } from '../../app/index';
+import { ExamMeta } from '../../app/(tabs)/index';
 import Subject from '../../app/subject';
 import { QuestionImagePreview } from '../question-image-preview';
 import type { AnswerSheet, ExamResult, SubjectDetail, SubjectStatistic } from '../domain/models';
@@ -16,6 +16,10 @@ import { balanceSection } from '../providers/zhixue-v25';
 import { providerRegistry } from '../providers/registry';
 import { ScoreDisplaySettings } from '../score-display-settings';
 import type { GradeDisplayMode } from '../services/score-display';
+import {
+  archivedSheetColdMessage as mockArchivedSheetColdMessage,
+  archivedSheetMessage as mockArchivedSheetMessage,
+} from '../services/sheet-messages';
 // These tests exercise score rendering, not the native academic-year control.
 jest.mock('../academic-year-picker', () => ({ AcademicYearPicker: () => null }));
 
@@ -71,16 +75,20 @@ jest.mock('../state/app', () => {
   return {
     useAppStore: create<{
       showAbsentSubjects: boolean;
+      showExamStudentName: boolean;
       septnetGradeDisplay: GradeDisplayMode;
       dismissedNotices: string[];
       setShowAbsentSubjects: (show: boolean) => void;
+      setShowExamStudentName: (show: boolean) => void;
       setSeptnetGradeDisplay: (mode: GradeDisplayMode) => void;
       dismissNotice: (id: string) => void;
     }>((set) => ({
       showAbsentSubjects: true,
+      showExamStudentName: true,
       septnetGradeDisplay: 'both',
       dismissedNotices: [],
       setShowAbsentSubjects: (showAbsentSubjects) => set({ showAbsentSubjects }),
+      setShowExamStudentName: (showExamStudentName) => set({ showExamStudentName }),
       setSeptnetGradeDisplay: (septnetGradeDisplay) => set({ septnetGradeDisplay }),
       dismissNotice: (id) =>
         set((state) => ({ dismissedNotices: [...state.dismissedNotices, id] })),
@@ -93,11 +101,18 @@ let mockEssay: {
 } = { answerSheets: [] };
 let mockStatistics: SubjectStatistic[] = [];
 let mockSheets: { data?: AnswerSheet[]; isPending?: boolean; error?: unknown } = { data: [] };
+let mockAnswerSheets: AnswerSheet[] = [];
 const mockRefetch = jest.fn();
 jest.mock('../services/queries', () => ({
   examResultQueryOptions: () => ({ data: mockResult }),
   subjectQueryOptions: () => ({ data: mockSubject }),
   watermarkedAnswerSheetsQueryOptions: () => ({ ...mockSheets, refetch: mockRefetch }),
+  answerSheetsQueryOptions: () => ({
+    queryKey: ['answer-sheets'],
+    data: mockAnswerSheets,
+    refetch: mockRefetch,
+  }),
+  paperImagesQueryOptions: () => ({ queryKey: ['paper-images'], data: [], refetch: mockRefetch }),
   essayQueryOptions: () => ({ data: mockEssay }),
   subjectStatisticsQueryOptions: () => ({ data: mockStatistics }),
 }));
@@ -211,7 +226,21 @@ jest.mock('react-native-paper', () => {
         {children}
       </button>
     ),
-    Checkbox: { Item: () => null },
+    Checkbox: {
+      Item: ({
+        label,
+        status,
+        onPress,
+      }: {
+        label: string;
+        status: 'checked' | 'unchecked';
+        onPress: () => void;
+      }) => (
+        <button role="checkbox" aria-checked={status === 'checked'} onClick={onPress}>
+          {label}
+        </button>
+      ),
+    },
     Menu,
     IconButton: ({
       icon,
@@ -224,6 +253,104 @@ jest.mock('react-native-paper', () => {
     }) => <button data-icon={icon} aria-label={accessibilityLabel} onClick={onPress} />,
   };
 });
+jest.mock('@expo/vector-icons/MaterialCommunityIcons', () => {
+  return function MockMaterialCommunityIcon({ name }: { name: string }) {
+    return <span data-icon={name} />;
+  };
+});
+jest.mock('../bento', () => ({
+  BentoCard: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  BottomSheet: () => null,
+  CollapsibleCard: ({ title, children }: { title: string; children?: ReactNode }) => (
+    <div>
+      <span>{title}</span>
+      {children}
+    </div>
+  ),
+  EmptyState: ({ title, description }: { title: string; description?: string }) => (
+    <div>
+      {title}
+      {description}
+    </div>
+  ),
+  FilterChips: ({
+    options,
+    value,
+    onChange,
+  }: {
+    options: readonly { value: string; label: string }[];
+    value: string;
+    onChange: (value: string) => void;
+  }) => (
+    <div>
+      {options.map((option) => (
+        <button
+          key={option.value}
+          aria-selected={option.value === value}
+          onClick={() => onChange(option.value)}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  ),
+  ScoreRing: ({ progress }: { progress: number }) => (
+    <div data-testid="score-ring" data-progress={progress} />
+  ),
+  SegmentedControl: ({
+    options,
+    value,
+    onChange,
+  }: {
+    options: readonly { value: string; label: string }[];
+    value: string;
+    onChange: (value: string) => void;
+  }) => (
+    <div role="tablist">
+      {options.map((option) => (
+        <button
+          key={option.value}
+          role="tab"
+          aria-selected={option.value === value}
+          onClick={() => onChange(option.value)}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  ),
+  SkeletonBlock: () => null,
+  StatusBanner: ({ text, onDismiss }: { text: string; onDismiss?: () => void }) => (
+    <div>
+      <span>{text}</span>
+      {onDismiss ? <button aria-label="关闭提示" onClick={onDismiss} /> : null}
+    </div>
+  ),
+  useBentoTheme: () => ({
+    dark: false,
+    canvas: '#F6F7FA',
+    card: '#FFFFFF',
+    cardBorder: 'rgba(15, 23, 42, 0.08)',
+    subtleSurface: '#F0F2F8',
+    surfaceHigh: '#E6E9F2',
+    text: '#1B1B1F',
+    textMuted: '#45464F',
+    accent: '#0856CF',
+    onAccent: '#FFFFFF',
+    accentContainer: '#DAE2FF',
+    onAccentContainer: '#001847',
+    secondaryContainer: '#DCE2F9',
+    onSecondaryContainer: '#151B2C',
+    tertiaryContainer: '#FED7F9',
+    onTertiaryContainer: '#2B122B',
+    good: '#2E7D32',
+    goodBg: 'rgba(46, 125, 50, 0.11)',
+    warn: '#B26A00',
+    warnBg: 'rgba(249, 171, 0, 0.14)',
+    bad: '#C62828',
+    badBg: 'rgba(198, 40, 40, 0.11)',
+  }),
+}));
 jest.mock('../ui', () => ({
   Screen: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   Body: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -239,10 +366,32 @@ jest.mock('../ui', () => ({
   LoadingState: ({ label }: { label: string }) => <span>{label}</span>,
   useDoubleTap: (callback: unknown) => callback,
 }));
-jest.mock('../question-score-groups', () => ({ QuestionScoreGroups: () => null }));
 jest.mock('../sheet-image', () => ({
-  AdaptiveSheetImage: () => null,
-  SheetViewerModal: () => null,
+  AdaptiveSheetImage: ({ onError }: { onError?: (message: string) => void }) =>
+    onError ? (
+      <img
+        alt=""
+        data-testid="answer-thumbnail"
+        onError={() => onError(mockArchivedSheetMessage)}
+      />
+    ) : null,
+  SheetViewerModal: ({
+    sheets,
+    onImageError,
+  }: {
+    sheets?: AnswerSheet[];
+    onImageError?: (message: string) => void;
+  }) =>
+    sheets?.length && onImageError ? (
+      <button onClick={() => onImageError(mockArchivedSheetMessage)}>预览图归档</button>
+    ) : null,
+}));
+const mockArchiveNotice = jest.fn();
+jest.mock('../sheet-archive', () => ({
+  SheetArchiveNotice: (props: unknown) => {
+    mockArchiveNotice(props);
+    return <span>{mockArchivedSheetColdMessage}</span>;
+  },
 }));
 jest.mock('../sheet-actions', () => ({ SheetActionsSheet: () => null }));
 jest.mock('react-native-svg', () => ({
@@ -271,10 +420,12 @@ beforeEach(() => {
   mockRouteExamName = undefined;
   useAppStore.setState({
     showAbsentSubjects: true,
+    showExamStudentName: true,
     septnetGradeDisplay: 'both',
     dismissedNotices: [],
   });
   mockEssay = { answerSheets: [] };
+  mockAnswerSheets = [];
   mockStatistics = [];
   container = document.createElement('div');
   document.body.append(container);
@@ -679,6 +830,21 @@ it.each<[GradeDisplayMode, string | undefined]>([
   }
 });
 
+it('成绩显示设置默认显示学生名字，可以切换为隐藏', async () => {
+  await act(async () => root.render(<ScoreDisplaySettings />));
+  expect(container.textContent).toContain('仅影响部分平台中明确标记有缺考的科目');
+  const studentSetting = () =>
+    container.querySelector<HTMLButtonElement>('[aria-label^="在考试界面显示学生名字："]')!;
+  expect(studentSetting().textContent).toBe('显示');
+  await act(async () => studentSetting().click());
+  const hide = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
+    (item) => item.textContent === '隐藏',
+  )!;
+  await act(async () => hide.click());
+  expect(studentSetting().textContent).toBe('隐藏');
+  expect(useAppStore.getState().showExamStudentName).toBe(false);
+});
+
 it('隐藏缺考仅过滤明确缺考，保留零分和无分数的正常科目，且切回显示可恢复', async () => {
   const originalSubjects = mockResult.subjects;
   mockResult.subjects = [...originalSubjects, { subject: '物理' }];
@@ -768,11 +934,6 @@ it('七天科目页面按题型独立展开分布，显示百分比且不标记�
   ];
   try {
     await act(async () => root.render(<Subject />));
-    // 作文统计已并入默认收缩的「作文」卡片：展开后与题干、作答图同卡展示。
-    expect(container.textContent).not.toContain('个人得分');
-    await act(async () =>
-      container.querySelector<HTMLButtonElement>('[aria-label="展开作文"]')!.click(),
-    );
     expect(container.textContent).toContain(
       '个人得分0分满分60分年级均分35分最高分55分更高分人数20人',
     );
@@ -860,7 +1021,7 @@ it('分布先显示十题，显示全部后可恢复；收起再展开也恢复�
   }
 });
 
-it('得分区间分布隐藏 0% 区间，全为 0% 的题目整题略过且题数据此统计', async () => {
+it('得分区间分布隐藏 0% 区间，剔除全零题，并在展开收起时复用筛选结果', async () => {
   mockSubject.reportSections = [
     distributionSection([
       {
@@ -882,6 +1043,12 @@ it('得分区间分布隐藏 0% 区间，全为 0% 的题目整题略过且题�
       },
     ])!,
   ];
+  const group = mockSubject.reportSections[0].distributions!.find(
+    ({ layout }) => layout === 'bars',
+  )!;
+  const hiddenBin = group.questions[0].bins.find(({ percent }) => percent === 0)!;
+  const checkHiddenBin = jest.fn(() => 0);
+  Object.defineProperty(hiddenBin, 'percent', { get: checkHiddenBin });
   try {
     await act(async () => root.render(<Subject />));
     expect(container.textContent).toContain('得分区间分布 · 1题');
@@ -891,6 +1058,10 @@ it('得分区间分布隐藏 0% 区间，全为 0% 的题目整题略过且题�
     expect(container.textContent).toContain('第 3 题1-2分0.25%满分(4)99.75%');
     expect(container.textContent).not.toContain('零分');
     expect(container.textContent).not.toContain('第 4 题');
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[aria-label="收起得分区间分布"]')!.click(),
+    );
+    expect(checkHiddenBin).toHaveBeenCalledTimes(1);
   } finally {
     delete mockSubject.reportSections;
   }
@@ -946,6 +1117,42 @@ it('dismisses the image loading modal through its backdrop without a visible clo
     container.querySelector<HTMLButtonElement>('[aria-label="关闭图片预览"]')!.click(),
   );
   expect(dismiss).toHaveBeenCalledTimes(1);
+});
+
+it('opens and closes a question image on the subject page and retains whole-subject summaries after filtering', async () => {
+  mockSubject.questions = [
+    { id: 'right', label: '虚构全对题', score: 3, maxScore: 3, kind: 'objective' },
+    {
+      id: 'wrong',
+      label: '虚构失分题',
+      score: 1,
+      maxScore: 3,
+      kind: 'subjective',
+      providerContext: { answerImageAvailable: 'true' },
+    },
+  ];
+  mockSubject.questionScoreSummaries = [{ kind: 'objective', score: 3, maxScore: 3 }];
+  try {
+    await act(async () => root.render(<Subject />));
+    const open = container.querySelector<HTMLButtonElement>('[aria-label="查看虚构失分题作答"]')!;
+    await act(async () => open.click());
+    expect(container.textContent).toContain('正在获取作答图片…');
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[aria-label="关闭图片预览"]')!.click(),
+    );
+    expect(container.textContent).not.toContain('正在获取作答图片…');
+    await act(async () =>
+      Array.from(container.querySelectorAll<HTMLButtonElement>('button'))
+        .find((button) => button.textContent === '仅错题')!
+        .click(),
+    );
+    expect(container.textContent).not.toContain('虚构全对题');
+    expect(container.textContent).toContain('虚构失分题');
+    expect(container.textContent).toContain('客观题（3/3）');
+  } finally {
+    delete mockSubject.questions;
+    delete mockSubject.questionScoreSummaries;
+  }
 });
 
 it('考试详情显示总分和单科赋分/原始分，缺考置底不可点击，正常科目仍可跳转', async () => {
@@ -1021,6 +1228,23 @@ it('排名格子在名次后显示班级和学校击败率', async () => {
     expect(container.textContent).toContain('学校40击败率 55.2%');
   } finally {
     delete mockResult.rankings;
+    delete mockResult.ranking;
+    delete mockResult.defeatRates;
+  }
+});
+
+it('单一班级排名只显示班级和对应的击败率', async () => {
+  mockResult.ranking = { scope: 'class', rank: 5, total: 30 };
+  mockResult.defeatRates = [
+    { scope: 'class', value: 60.5 },
+    { scope: 'grade', value: 90.1 },
+  ];
+  try {
+    await act(async () => root.render(<Result />));
+    expect(container.textContent).toContain('班级5/ 30击败率 60.5%');
+    expect(container.textContent).not.toContain('联考');
+    expect(container.textContent).not.toContain('90.1%');
+  } finally {
     delete mockResult.ranking;
     delete mockResult.defeatRates;
   }
@@ -1227,6 +1451,11 @@ it('综合分析默认折叠，展开显示数值与对比，收起后保留说�
 it('作文卡片按数据出现，原卷入口与科目统计按能力显示', async () => {
   const get = providerRegistry.get as unknown as jest.Mock;
   await act(async () => root.render(<Subject />));
+  expect(
+    Array.from(container.querySelectorAll('[role="tab"]'), (tab) => tab.textContent),
+  ).toContain('答题卡');
+  expect(container.textContent).not.toContain('答题卡/原卷');
+  expect(container.textContent).not.toContain('查看答题卡');
   expect(container.textContent).not.toContain('查看原卷');
   expect(container.textContent).not.toContain('作文');
 
@@ -1244,11 +1473,27 @@ it('作文卡片按数据出现，原卷入口与科目统计按能力显示', a
     { scope: '学校', rank: 164, rankMax: 211, estimate: true },
   ];
   await act(async () => root.render(<Subject />));
-  expect(container.textContent).toContain('查看原卷');
-  expect(container.textContent).not.toContain('虚构作文题干');
-  const essayToggle = container.querySelector<HTMLButtonElement>('[aria-label="展开作文"]')!;
-  expect(essayToggle.dataset.icon).toBe('chevron-down');
-  await act(async () => essayToggle.click());
+  const sheetTab = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+    (button) => button.textContent === '答题卡/原卷',
+  )!;
+  expect(container.textContent).not.toContain('查看答题卡');
+  expect(container.textContent).not.toContain('查看原卷');
+  await act(async () => sheetTab.click());
+  const paperTab = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+    (button) => button.textContent === '试卷原卷',
+  )!;
+  await act(async () => paperTab.click());
+  expect(container.textContent).toContain('暂无试卷原卷');
+  expect(container.textContent).toContain(
+    '原卷为联考/学校管理员上传。\n若管理员未上传，无法在此查看。',
+  );
+  await act(async () =>
+    Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+      .find((button) => button.textContent === '概览分析')!
+      .click(),
+  );
+  const essayToggle = container.querySelector<HTMLButtonElement>('[aria-label="收起作文"]')!;
+  expect(essayToggle.dataset.icon).toBe('chevron-up');
   expect(container.textContent).toContain('虚构作文题干');
   expect(container.textContent).toContain('查看本人作答');
   await act(async () =>
@@ -1327,16 +1572,11 @@ it('科目统计：人数与相邻排名同字号，不重复显示单位', asyn
   expect(big).toEqual(expect.arrayContaining(['584', '164~211']));
 });
 
-it('作文统计随科目详情到达即并入作文卡片，不依赖作文懒加载', async () => {
+it('默认展开作文统计，未提供作文详情接口时也能收起和再展开', async () => {
   mockSubject.reportSections = [essaySection({ score: '41.5', full: '60', avg: '38', max: '55' })!];
   try {
     // Provider 未提供 getEssayDetail 时，统计仍应展示（数据来自科目详情）。
     await act(async () => root.render(<Subject />));
-    expect(container.querySelector('[aria-label="展开作文"]')).not.toBeNull();
-    expect(container.textContent).not.toContain('个人得分');
-    await act(async () =>
-      container.querySelector<HTMLButtonElement>('[aria-label="展开作文"]')!.click(),
-    );
     expect(container.textContent).toContain('个人得分41.5分满分60分年级均分38分最高分55分');
     expect(container.textContent).not.toContain('作文统计');
     expect(container.textContent).not.toContain('正在加载作文题干与作答…');
@@ -1344,6 +1584,10 @@ it('作文统计随科目详情到达即并入作文卡片，不依赖作文懒�
       container.querySelector<HTMLButtonElement>('[aria-label="收起作文"]')!.click(),
     );
     expect(container.textContent).not.toContain('个人得分');
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[aria-label="展开作文"]')!.click(),
+    );
+    expect(container.textContent).toContain('个人得分41.5分满分60分年级均分38分最高分55分');
   } finally {
     delete mockSubject.reportSections;
   }
@@ -1376,5 +1620,89 @@ it('考试详情顶部提示按单场考试记忆关闭状态', async () => {
   } finally {
     delete mockResult.notice;
     mockResult.examId = 'fictional-exam';
+  }
+});
+
+it.each([false, true])('智学网答题卡检测到归档时显示恢复入口（预览：%s）', async (preview) => {
+  mockProviderId = 'zhixue';
+  mockAnswerSheets = [
+    { subject: '化学', url: 'https://example.com/archived-page.jpg', watermarked: false },
+  ];
+  await act(async () => root.render(<Subject />));
+  const press = async (label: string) => {
+    const button = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+      (item) => item.textContent === label || item.getAttribute('aria-label') === label,
+    )!;
+    await act(async () => button.click());
+  };
+  await press('答题卡');
+  if (preview) {
+    await press('放大查看第 1 页');
+    await press('预览图归档');
+  } else {
+    await act(async () => {
+      container
+        .querySelector('[data-testid="answer-thumbnail"]')!
+        .dispatchEvent(new Event('error'));
+    });
+  }
+  expect(container.textContent).toContain(mockArchivedSheetColdMessage);
+  expect(container.textContent).not.toContain(mockArchivedSheetMessage);
+  expect(container.textContent).not.toContain('预览图归档');
+  expect(mockArchiveNotice).toHaveBeenCalledWith(
+    expect.objectContaining({
+      accountId: 'fictional',
+      revision: 'r1',
+      examId: 'fictional-exam',
+      subjectId: 'fictional-subject',
+    }),
+  );
+});
+
+it('单科页分段切换与 FilterChips 逐题筛选', async () => {
+  mockSubject.chapterAnalysis = [{ label: '虚构知识章', values: { 得分: '8' } }];
+  mockSubject.questions = [
+    { id: 'q1', label: '第1题', kind: 'objective', score: 4, maxScore: 4 },
+    { id: 'q2', label: '第2题', kind: 'objective', score: 0, maxScore: 4 },
+    { id: 'q3', label: '第3题', kind: 'subjective', score: 6, maxScore: 10 },
+  ];
+  try {
+    await act(async () => root.render(<Subject />));
+    expect(container.textContent).toContain('知识章节');
+    expect(container.textContent).not.toContain('第1题');
+
+    const questionTab = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ).find((btn) => btn.textContent === '逐题明细')!;
+    await act(async () => questionTab.click());
+    expect(container.textContent).toContain('第1题');
+    expect(container.textContent).toContain('第2题');
+    expect(container.textContent).toContain('第3题');
+
+    const wrongChip = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+      (btn) => btn.textContent === '仅错题',
+    )!;
+    await act(async () => wrongChip.click());
+    expect(container.textContent).not.toContain('第1题');
+    expect(container.textContent).toContain('第2题');
+    expect(container.textContent).toContain('第3题');
+
+    const objectiveChip = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+      (btn) => btn.textContent === '客观题',
+    )!;
+    await act(async () => objectiveChip.click());
+    expect(container.textContent).toContain('第1题');
+    expect(container.textContent).toContain('第2题');
+    expect(container.textContent).not.toContain('第3题');
+
+    const sheetsTab = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ).find((btn) => btn.textContent === '答题卡')!;
+    await act(async () => sheetsTab.click());
+    expect(container.textContent).toContain('暂无答题卡');
+    expect(container.textContent).not.toContain('打开独立看卷页');
+  } finally {
+    delete mockSubject.chapterAnalysis;
+    delete mockSubject.questions;
   }
 });

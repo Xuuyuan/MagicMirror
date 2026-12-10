@@ -1,9 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import type { LocalAccount } from '@/src/domain/models';
+import { ProviderError, type LocalAccount } from '@/src/domain/models';
 import { accountStorage } from '@/src/storage/accounts';
 import { providerRegistry } from '@/src/providers/registry';
-import { invalidateAccountQueries, selectAccountProfile } from '@/src/services/accounts';
+import {
+  invalidateAccountQueries,
+  removeSavedAccount,
+  selectAccountProfile,
+  type PersistAuthenticatedAccount,
+} from '@/src/services/accounts';
 export type AccountSummary = Pick<
   LocalAccount,
   'id' | 'revision' | 'label' | 'providerId' | 'login' | 'selectedProfile' | 'academicYear'
@@ -14,9 +19,9 @@ interface Value {
   loading: boolean;
   error?: string;
   reload: () => Promise<void>;
-  switchAccount: (id: string) => Promise<void>;
+  switchAccount: (id: string, isActive?: () => boolean) => Promise<void>;
   selectProfile: (accountId: string, profileId: string) => Promise<void>;
-  saveAccount: (account: LocalAccount) => Promise<void>;
+  saveAccount: PersistAuthenticatedAccount;
   removeAccount: (id: string) => Promise<void>;
 }
 const Context = createContext<Value | null>(null);
@@ -31,7 +36,7 @@ export function AccountsProvider({ children }: { children: ReactNode }) {
       const values = await accountStorage.list();
       const stored = await accountStorage.getActive();
       const selected = values.find((account) => account.id === stored)?.id ?? values[0]?.id;
-      if (selected) await accountStorage.setActive(selected);
+      if (selected && selected !== stored) await accountStorage.setActive(selected);
       setAccounts(
         values.map(({ id, revision, label, providerId, login, selectedProfile, academicYear }) => ({
           id,
@@ -60,33 +65,37 @@ export function AccountsProvider({ children }: { children: ReactNode }) {
         setLoading(false);
       });
   }, [reload]);
-  async function switchAccount(id: string) {
+  async function switchAccount(id: string, isActive = () => true) {
     if (!(await accountStorage.load(id))) throw new Error('账号已删除');
-    await accountStorage.setActive(id);
-    setActiveId(id);
+    await accountStorage.setActive(id, isActive);
+    if (isActive()) setActiveId(id);
   }
   async function selectProfile(accountId: string, profileId: string) {
     await selectAccountProfile(accountId, profileId);
     invalidateAccountQueries(queryClient, accountId);
     await reload();
   }
-  async function saveAccount(account: LocalAccount) {
-    await accountStorage.save(account);
+  const saveAccount: PersistAuthenticatedAccount = async (account, previous, isActive) => {
+    const saved = await accountStorage.saveAuthenticated(
+      account,
+      previous,
+      isActive,
+      providerRegistry.get(account.providerId)?.metadata.usesSharedCookieSession,
+    );
+    if (!saved) throw new ProviderError('RESTRICTED', '账号已变更或登录已取消，请重新打开编辑页');
     invalidateAccountQueries(queryClient, account.id);
-    await accountStorage.setActive(account.id);
+    if (isActive()) await accountStorage.setActive(account.id, isActive);
     await reload();
-  }
+  };
   async function removeAccount(id: string) {
-    const account = await accountStorage.load(id);
-    if (account?.session) {
-      try {
-        await providerRegistry.get(account.providerId)?.logout(account.session);
-      } catch {
-        /* Cookie 清理失败不阻断本地账号删除。 */
-      }
-    }
-    await accountStorage.remove(id);
+    await removeSavedAccount(id);
     invalidateAccountQueries(queryClient, id);
+    try {
+      const { removeSheetImageCacheForAccount } = await import('./services/sheet-images');
+      await removeSheetImageCacheForAccount(id);
+    } catch {
+      // 临时图片清理失败时，仍更新已经删除账号后的列表。
+    }
     await reload();
   }
   return (

@@ -8,6 +8,7 @@ import {
   type QuestionScore,
 } from './domain/models';
 import type { QuestionImageKind } from './question-score-groups';
+import { httpImageUrl, scopedImageHeaders } from './domain/image-uri';
 import { withAccount } from './services/accounts';
 import { accountQueryKeys } from './services/queries';
 import { archivedSheetMessage } from './services/sheet-messages';
@@ -25,6 +26,7 @@ export function QuestionImagePreview({
   revision,
   examId,
   subjectId,
+  subjectName,
   reportId,
   headers,
   onDismiss,
@@ -35,15 +37,17 @@ export function QuestionImagePreview({
   revision?: string;
   examId: string;
   subjectId: string;
+  subjectName?: string;
   reportId?: string;
   headers?: Record<string, string>;
   onDismiss: () => void;
   onLongPress: (sheet: AnswerSheet) => void;
 }) {
   const queryClient = useQueryClient();
-  const selectionKey = selection ? `${selection.question.id}:${selection.kind}` : '';
-  const [archivedKey, setArchivedKey] = useState('');
-  const archived = !!selectionKey && archivedKey === selectionKey;
+  const [archiveFailure, setArchiveFailure] = useState<{
+    selection: QuestionImageSelection;
+    sheets: AnswerSheet[];
+  }>();
   const query = useQuery({
     queryKey: [
       'account',
@@ -91,21 +95,40 @@ export function QuestionImagePreview({
             ];
           },
           signal,
+          revision,
         );
       const url =
         kind === 'answer'
           ? question.providerContext?.correctAnswer
           : question.providerContext?.testImage;
-      if (!url || !/^https?:\/\//i.test(url))
-        throw new ProviderError('NOT_FOUND', '平台未提供此题图片');
-      return [{ subject: question.label, subjectId, url, watermarked: false, headers }];
+      if (!url || !httpImageUrl(url)) throw new ProviderError('NOT_FOUND', '平台未提供此题图片');
+      const requestHeaders = scopedImageHeaders(url, headers);
+      return [
+        {
+          subject: question.label,
+          subjectId,
+          url,
+          watermarked: false,
+          headers: requestHeaders,
+          ...(!requestHeaders &&
+          question.providerContext?.downloadImageWithoutCredentials === 'true'
+            ? { downloadWithoutCredentials: true }
+            : {}),
+        },
+      ];
     },
   });
   if (!selection) return null;
+  const sheets = query.data;
+  const archived = archiveFailure?.selection === selection && archiveFailure.sheets === sheets;
+  function dismissPreview() {
+    setArchiveFailure(undefined);
+    onDismiss();
+  }
   // 小题作答图被平台归档时不再打开空白的全屏图片区域，直接显示归档说明与恢复入口。
-  if (query.data?.length && archived && selection.kind === 'student')
+  if (sheets?.length && archived && selection.kind === 'student')
     return (
-      <Modal transparent visible onRequestClose={onDismiss} statusBarTranslucent>
+      <Modal transparent visible onRequestClose={dismissPreview} statusBarTranslucent>
         <View
           style={{
             flex: 1,
@@ -116,7 +139,7 @@ export function QuestionImagePreview({
         >
           <Pressable
             style={StyleSheet.absoluteFill}
-            onPress={onDismiss}
+            onPress={dismissPreview}
             accessibilityRole="button"
             accessibilityLabel="关闭归档提示"
           />
@@ -127,7 +150,7 @@ export function QuestionImagePreview({
                 revision={revision}
                 examId={examId}
                 subjectId={subjectId}
-                retry={onDismiss}
+                retry={dismissPreview}
                 retryText="关闭"
               />
             </Card>
@@ -135,20 +158,23 @@ export function QuestionImagePreview({
         </View>
       </Modal>
     );
-  if (query.data?.length)
+  if (sheets?.length)
     return (
       <SheetViewerModal
-        sheets={query.data}
-        onDismiss={onDismiss}
+        sheets={sheets}
+        subjectName={subjectName}
+        kind="答题详情"
+        cacheAccountId={accountId}
+        onDismiss={dismissPreview}
         onLongPress={onLongPress}
         onImageError={(message) => {
           if (selection.kind === 'student' && message === archivedSheetMessage)
-            setArchivedKey(selectionKey);
+            setArchiveFailure({ selection, sheets });
         }}
       />
     );
   return (
-    <Modal transparent visible onRequestClose={onDismiss} statusBarTranslucent>
+    <Modal transparent visible onRequestClose={dismissPreview} statusBarTranslucent>
       <View
         style={{
           flex: 1,
@@ -159,7 +185,7 @@ export function QuestionImagePreview({
       >
         <Pressable
           style={StyleSheet.absoluteFill}
-          onPress={onDismiss}
+          onPress={dismissPreview}
           accessibilityRole="button"
           accessibilityLabel="关闭图片预览"
         />

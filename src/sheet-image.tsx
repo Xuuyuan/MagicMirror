@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Image,
   Modal,
@@ -17,37 +17,57 @@ import {
 } from '@/src/services/sheet-images';
 import type { AnswerSheet } from '@/src/domain/models';
 import { imageRegionBounds, imageRegionLayout } from '@/src/domain/image-region';
+import { httpImageUrl } from '@/src/domain/image-uri';
+
+function useImageRequestKey(
+  sheet: AnswerSheet,
+  reloadKey = 0,
+  cropKey?: string,
+  cacheAccountId?: string,
+) {
+  const { url, headers, downloadWithoutCredentials } = sheet;
+  return useMemo(
+    () => ({ url, headers, downloadWithoutCredentials, reloadKey, cropKey, cacheAccountId }),
+    [url, headers, downloadWithoutCredentials, reloadKey, cropKey, cacheAccountId],
+  );
+}
 
 function WholeSheetImage({
   sheet,
+  cacheAccountId,
   style,
   reloadKey = 0,
   onError,
   onLoad,
+  shouldForceRefresh,
   resizeMethod = 'none',
 }: {
   sheet: AnswerSheet;
+  cacheAccountId?: string;
   style: ImageStyle & ViewStyle;
   reloadKey?: number;
   onError?: (message?: string) => void;
   onLoad?: (width: number, height: number) => void;
+  shouldForceRefresh?: () => boolean;
   /** Android 解码方式：列表用 resize（按显示尺寸解码，避免整页扫描件吃满堆），查看器保持 none（缩放清晰）。 */ resizeMethod?:
     'none' | 'resize' | 'auto';
 }) {
+  const key = useImageRequestKey(sheet, reloadKey, undefined, cacheAccountId);
   const [attempt, setAttempt] = useState<{
-    key: string;
+    key: typeof key;
     uri?: string;
     failed?: string;
     fallback?: boolean;
-  }>({ key: '' });
-  const key = `${sheet.url}|${reloadKey}`;
-  const state = attempt.key === key ? attempt : { key };
-  const callbacks = useRef({ onError, onLoad });
+    reloadRemote?: boolean;
+  }>();
+  const requiresLocalImage = !!sheet.headers || !!sheet.downloadWithoutCredentials;
+  const state = attempt?.key === key ? attempt : { key };
+  const callbacks = useRef({ onError, onLoad, shouldForceRefresh });
   useEffect(() => {
-    callbacks.current = { onError, onLoad };
-  }, [onError, onLoad]);
+    callbacks.current = { onError, onLoad, shouldForceRefresh };
+  }, [onError, onLoad, shouldForceRefresh]);
   const task = useRef<{
-    key: string;
+    key: typeof key;
     active: boolean;
     done: boolean;
     timer?: ReturnType<typeof setTimeout>;
@@ -70,38 +90,67 @@ function WholeSheetImage({
     callbacks.current.onLoad?.(event.nativeEvent.source.width, event.nativeEvent.source.height);
   };
   useEffect(() => {
-    const current = { key, active: true, done: false, timer: setTimeout(() => void fail(), 20000) };
+    const controller = new AbortController();
+    const current = {
+      key,
+      active: true,
+      done: false,
+      timer: setTimeout(() => {
+        controller.abort();
+        void fail();
+      }, 20000),
+    };
     task.current = current;
-    void fetchSheetImage(sheet.url, sheet.headers, reloadKey > 0)
+    const forceRefresh = callbacks.current.shouldForceRefresh?.() ?? reloadKey > 0;
+    const reloadRemote = forceRefresh && !requiresLocalImage && !!httpImageUrl(sheet.url);
+    let releaseCache: (() => void) | undefined;
+    const image = fetchSheetImage(
+      sheet.url,
+      sheet.downloadWithoutCredentials ? undefined : sheet.headers,
+      forceRefresh,
+      sheet.downloadWithoutCredentials,
+      {
+        accountId: cacheAccountId,
+        signal: controller.signal,
+        retain: (release) => {
+          if (current.active && !current.done) releaseCache = release;
+          else release();
+        },
+      },
+    );
+    void image
       .then((uri) => {
-        if (current.active && !current.done) setAttempt({ key, uri });
+        if (current.active && !current.done) setAttempt({ key, uri, reloadRemote });
       })
       .catch(() => {
-        if (current.active && !current.done) setAttempt({ key, fallback: true });
+        if (!current.active || current.done) return;
+        if (requiresLocalImage) void fail();
+        else setAttempt({ key, fallback: true, reloadRemote });
       });
     return () => {
       current.active = false;
+      controller.abort();
       clearTimeout(current.timer);
+      releaseCache?.();
     };
-  }, [key, reloadKey, sheet.url, sheet.headers, fail]);
+  }, [
+    key,
+    cacheAccountId,
+    reloadKey,
+    sheet.url,
+    sheet.headers,
+    sheet.downloadWithoutCredentials,
+    requiresLocalImage,
+    fail,
+  ]);
   if (state.failed)
     return (
       <View style={[style, { alignItems: 'center', justifyContent: 'center', padding: 16 }]}>
         {!onError && <Text>{state.failed}</Text>}
       </View>
     );
-  if (state.fallback)
-    return (
-      <Image
-        source={{ uri: sheet.url, headers: sheet.headers }}
-        style={style}
-        resizeMode="contain"
-        resizeMethod={resizeMethod}
-        onLoad={handleLoad}
-        onError={() => void fail()}
-      />
-    );
-  if (!state.uri)
+  const uri = state.fallback ? sheet.url : state.uri;
+  if (!uri)
     return (
       <View style={[style, { alignItems: 'center', justifyContent: 'center' }]}>
         <ActivityIndicator />
@@ -109,7 +158,7 @@ function WholeSheetImage({
     );
   return (
     <Image
-      source={{ uri: state.uri }}
+      source={state.reloadRemote && uri === sheet.url ? { uri, cache: 'reload' } : { uri }}
       style={style}
       resizeMode="contain"
       resizeMethod={resizeMethod}
@@ -117,8 +166,8 @@ function WholeSheetImage({
       onError={() => {
         const current = task.current;
         if (!current?.active || current.key !== key || current.done) return;
-        if (state.uri === sheet.url) void fail();
-        else setAttempt({ key, fallback: true });
+        if (uri === sheet.url || requiresLocalImage) void fail();
+        else setAttempt({ key, fallback: true, reloadRemote: state.reloadRemote });
       }}
     />
   );
@@ -133,17 +182,20 @@ export function SheetImage(props: SheetImageProps) {
 /** Keep the signed source unchanged; clip only the visible viewport, not the stored image. */
 function RegionSheetImage({
   sheet,
+  cacheAccountId,
   style,
   reloadKey = 0,
   onError,
   onLoad,
+  shouldForceRefresh,
   resizeMethod,
 }: SheetImageProps) {
-  const key = `${sheet.url}|${reloadKey}|${JSON.stringify(sheet.region)}`;
-  const [source, setSource] = useState({ key: '', width: 0, height: 0 });
+  const cropKey = JSON.stringify([sheet.url, reloadKey, sheet.region]);
+  const key = useImageRequestKey(sheet, reloadKey, cropKey, cacheAccountId);
+  const [source, setSource] = useState<{ key: typeof key; width: number; height: number }>();
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
-  const [failure, setFailure] = useState({ key: '', message: '' });
-  const natural = source.key === key ? source : undefined;
+  const [failure, setFailure] = useState<{ key: typeof key; message: string }>();
+  const natural = source?.key === key ? source : undefined;
   const layout =
     natural &&
     imageRegionLayout(
@@ -153,7 +205,7 @@ function RegionSheetImage({
       viewport.width,
       viewport.height,
     );
-  if (failure.key === key)
+  if (failure?.key === key)
     return (
       <View style={[style, { alignItems: 'center', justifyContent: 'center', padding: 16 }]}>
         {!onError && <Text>{failure.message}</Text>}
@@ -165,9 +217,11 @@ function RegionSheetImage({
       onLayout={(event) => setViewport(event.nativeEvent.layout)}
     >
       <WholeSheetImage
-        key={key}
+        key={cropKey}
         sheet={sheet}
+        cacheAccountId={cacheAccountId}
         reloadKey={reloadKey}
+        shouldForceRefresh={shouldForceRefresh}
         resizeMethod={resizeMethod}
         style={
           layout
@@ -185,6 +239,7 @@ function RegionSheetImage({
             onError?.(sheetImageFailureMessage);
             return;
           }
+          setFailure(undefined);
           setSource({ key, width, height });
           onLoad?.(bounds.width, bounds.height);
         }}
@@ -210,12 +265,18 @@ function RegionSheetImage({
 
 export function AdaptiveSheetImage({
   sheet,
+  cacheAccountId,
   reloadKey,
   onError,
+  shouldForceRefresh,
+  onLoaded,
 }: {
   sheet: AnswerSheet;
+  cacheAccountId?: string;
   reloadKey?: number;
   onError?: (message?: string) => void;
+  shouldForceRefresh?: () => boolean;
+  onLoaded?: () => void;
 }) {
   const [containerWidth, setContainerWidth] = useState(0);
   const [ratio, setRatio] = useState<number>();
@@ -229,12 +290,15 @@ export function AdaptiveSheetImage({
     <View onLayout={(event) => setContainerWidth(event.nativeEvent.layout.width)}>
       <SheetImage
         sheet={sheet}
+        cacheAccountId={cacheAccountId}
         resizeMethod="resize"
         style={{ width: '100%', height }}
         reloadKey={reloadKey}
+        shouldForceRefresh={shouldForceRefresh}
         onError={onError}
         onLoad={(width, imageHeight) => {
           if (width > 0 && imageHeight > 0) setRatio(imageHeight / width);
+          onLoaded?.();
         }}
       />
     </View>
@@ -243,6 +307,7 @@ export function AdaptiveSheetImage({
 
 /** 单指位移超过该距离视为拖动，而不是点击。 */
 const tapMoveThreshold = 6;
+const pageSwipeThreshold = 48;
 /** 按住该时长且未移动视为长按（弹出保存/复制等操作）。 */
 const longPressMs = 500;
 
@@ -266,6 +331,7 @@ interface ViewerGestureDeps {
   transformRef: { current: { scale: number; offset: { x: number; y: number } } };
   lastTapRef: { current: { time: number; x: number; y: number } | null };
   onDismissRef: { current: () => void };
+  onSwipeRef: { current: ((direction: -1 | 1) => void) | undefined };
 }
 
 /** 取消当前手势的长按计时（移动、捏合、松开时调用）。 */
@@ -286,6 +352,7 @@ function createViewerPanResponder(deps: ViewerGestureDeps) {
     transformRef,
     lastTapRef,
     onDismissRef,
+    onSwipeRef,
   } = deps;
   return PanResponder.create({
     onStartShouldSetPanResponder: () => true,
@@ -342,15 +409,26 @@ function createViewerPanResponder(deps: ViewerGestureDeps) {
         y: gestureRef.current.startOffset.y + state.dy,
       });
     },
-    onPanResponderRelease: (event) => {
-      cancelPressTimer(gestureRef.current);
+    onPanResponderRelease: (event, state) => {
+      const gesture = gestureRef.current;
+      cancelPressTimer(gesture);
       // 长按已弹出操作菜单：吞掉本次松开，避免同时触发退出或双击判定。
-      if (gestureRef.current.longPressed) {
+      if (gesture.longPressed) {
         lastTapRef.current = null;
         return;
       }
-      if (gestureRef.current.moved) {
+      if (gesture.moved) {
         lastTapRef.current = null;
+        if (
+          state &&
+          gesture.startDistance === 0 &&
+          gesture.startScale <= containScale() &&
+          transformRef.current.scale <= containScale() &&
+          Math.abs(state.dx) >= pageSwipeThreshold &&
+          Math.abs(state.dx) > 1.25 * Math.abs(state.dy)
+        ) {
+          onSwipeRef.current?.(state.dx < 0 ? 1 : -1);
+        }
         return;
       }
       const touch = event.nativeEvent;
@@ -378,51 +456,94 @@ function createViewerPanResponder(deps: ViewerGestureDeps) {
 export function SheetViewerModal({
   sheet,
   sheets,
+  initialIndex = 0,
+  subjectName,
+  kind = '答题卡',
+  cacheAccountId,
   onDismiss,
   onLongPress,
   onImageError,
 }: {
   sheet?: AnswerSheet;
   sheets?: AnswerSheet[];
+  initialIndex?: number;
+  subjectName?: string;
+  kind?: '答题详情' | '答题卡' | '原卷' | '作文';
+  cacheAccountId?: string;
   onDismiss: () => void;
   onLongPress?: (sheet: AnswerSheet) => void;
   onImageError?: (message: string) => void;
 }) {
   const items = sheets ?? (sheet ? [sheet] : []);
-  const key = JSON.stringify(items.map((item) => [item.url, item.region]));
-  const [page, setPage] = useState({ key: '', index: 0 });
-  const index = page.key === key ? Math.min(page.index, Math.max(0, items.length - 1)) : 0;
+  const key = JSON.stringify([
+    initialIndex,
+    cacheAccountId,
+    subjectName,
+    kind,
+    items.map((item) => [item.url, item.region]),
+  ]);
+  const [page, setPage] = useState<{ key: string; index: number }>();
+  const index = page?.key === key ? page.index : initialIndex;
   const current = items[index];
+  const canSave = !!onLongPress && !current?.region;
+  function dismiss() {
+    setPage(undefined);
+    onDismiss();
+  }
+  function turnPage(direction: -1 | 1) {
+    const next = index + direction;
+    if (next >= 0 && next < items.length) setPage({ key, index: next });
+  }
   return (
     <Modal
       transparent
       animationType="fade"
       visible={!!current}
-      onRequestClose={onDismiss}
+      onRequestClose={dismiss}
       statusBarTranslucent
     >
       {current ? (
         <View style={{ flex: 1, backgroundColor: '#000' }}>
-          {current.region && (
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              paddingTop: 36,
+              paddingBottom: 10,
+              paddingHorizontal: 12,
+              backgroundColor: 'rgba(0,0,0,0.68)',
+              gap: 8,
+            }}
+          >
+            <View style={{ width: 56 }}>
+              <Button compact textColor="#fff" accessibilityLabel="关闭图片预览" onPress={dismiss}>
+                关闭
+              </Button>
+            </View>
             <Text
+              numberOfLines={1}
               style={{
+                flex: 1,
                 color: '#fff',
                 textAlign: 'center',
-                paddingHorizontal: 16,
-                paddingVertical: 8,
+                fontWeight: '600',
               }}
             >
-              {current.subject}
+              {`${subjectName ?? current.subject}-${kind}${items.length > 1 ? ` (${index + 1}/${items.length})` : ''}`}
             </Text>
-          )}
+            <View style={{ width: 56 }} />
+          </View>
           <ImageViewer
             key={`${key}|${index}`}
             sheet={current}
-            onDismiss={onDismiss}
-            onLongPress={current.region ? undefined : onLongPress}
+            cacheAccountId={cacheAccountId}
+            onDismiss={dismiss}
+            onLongPress={canSave ? onLongPress : undefined}
             onImageError={onImageError}
+            onSwipe={items.length > 1 ? turnPage : undefined}
           />
-          {items.length > 1 ? (
+          {items.length > 1 && kind === '答题详情' ? (
             <View
               style={{
                 flexDirection: 'row',
@@ -430,7 +551,6 @@ export function SheetViewerModal({
                 justifyContent: 'center',
                 gap: 12,
                 paddingTop: 8,
-                paddingBottom: 32,
                 backgroundColor: '#000',
               }}
             >
@@ -439,7 +559,7 @@ export function SheetViewerModal({
                 textColor="#fff"
                 disabled={index === 0}
                 accessibilityLabel="上一作答区域"
-                onPress={() => setPage({ key, index: index - 1 })}
+                onPress={() => turnPage(-1)}
               >
                 上一区域
               </Button>
@@ -451,12 +571,17 @@ export function SheetViewerModal({
                 textColor="#fff"
                 disabled={index === items.length - 1}
                 accessibilityLabel="下一作答区域"
-                onPress={() => setPage({ key, index: index + 1 })}
+                onPress={() => turnPage(1)}
               >
                 下一区域
               </Button>
             </View>
           ) : null}
+          <View style={{ alignItems: 'center', paddingTop: 8, paddingBottom: 32 }}>
+            <Text variant="bodySmall" style={{ color: 'rgba(255,255,255,0.72)' }}>
+              {canSave ? '双指缩放，长按保存' : '双指缩放'}
+            </Text>
+          </View>
         </View>
       ) : null}
     </Modal>
@@ -465,18 +590,24 @@ export function SheetViewerModal({
 
 function ImageViewer({
   sheet,
+  cacheAccountId,
   onDismiss,
   onLongPress,
   onImageError,
+  onSwipe,
 }: {
   sheet: AnswerSheet;
+  cacheAccountId?: string;
   onDismiss: () => void;
   onLongPress?: (sheet: AnswerSheet) => void;
   onImageError?: (message: string) => void;
+  onSwipe?: (direction: -1 | 1) => void;
 }) {
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const [natural, setNatural] = useState({ width: 0, height: 0 });
-  const [imageError, setImageError] = useState('');
+  const requestKey = useImageRequestKey(sheet, 0, undefined, cacheAccountId);
+  const [failure, setFailure] = useState<{ key: typeof requestKey; message: string }>();
+  const imageError = failure?.key === requestKey ? failure.message : undefined;
   const [transform, setTransform] = useState({ scale: 1, offset: { x: 0, y: 0 } });
   const screenRef = useRef({ width: screenWidth, height: screenHeight });
   const naturalRef = useRef({ width: 0, height: 0 });
@@ -491,6 +622,7 @@ function ImageViewer({
   });
   const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
   const onDismissRef = useRef(onDismiss);
+  const onSwipeRef = useRef(onSwipe);
   const longPressRef = useRef(onLongPress);
   const onImageErrorRef = useRef(onImageError);
   const sheetRef = useRef(sheet);
@@ -503,7 +635,8 @@ function ImageViewer({
   );
   useEffect(() => {
     onDismissRef.current = onDismiss;
-  }, [onDismiss]);
+    onSwipeRef.current = onSwipe;
+  }, [onDismiss, onSwipe]);
   useEffect(() => {
     longPressRef.current = onLongPress;
     onImageErrorRef.current = onImageError;
@@ -532,8 +665,16 @@ function ImageViewer({
         x: Math.min(maxX, Math.max(-maxX, nextOffset.x)),
         y: Math.min(maxY, Math.max(-maxY, nextOffset.y)),
       };
-      transformRef.current = { scale: boundedScale, offset: boundedOffset };
-      setTransform({ scale: boundedScale, offset: boundedOffset });
+      const current = transformRef.current;
+      if (
+        current.scale === boundedScale &&
+        current.offset.x === boundedOffset.x &&
+        current.offset.y === boundedOffset.y
+      )
+        return;
+      const next = { scale: boundedScale, offset: boundedOffset };
+      transformRef.current = next;
+      setTransform(next);
     },
     [containScale],
   );
@@ -562,6 +703,7 @@ function ImageViewer({
         transformRef,
         lastTapRef,
         onDismissRef,
+        onSwipeRef,
       }),
     );
   }, [applyTransform, containScale, containsPoint, distance, fireLongPress]);
@@ -600,13 +742,15 @@ function ImageViewer({
           >
             <SheetImage
               sheet={sheet}
+              cacheAccountId={cacheAccountId}
               style={{ width: baseWidth, height: baseHeight }}
               onError={(message) => {
                 const text = message ?? sheetImageFailureMessage;
-                setImageError(text);
+                setFailure({ key: requestKey, message: text });
                 onImageErrorRef.current?.(text);
               }}
               onLoad={(imageWidth, imageHeight) => {
+                setFailure(undefined);
                 naturalRef.current = { width: imageWidth, height: imageHeight };
                 setNatural({ width: imageWidth, height: imageHeight });
                 applyTransform(containScale(), { x: 0, y: 0 });
@@ -617,6 +761,7 @@ function ImageViewer({
       </View>
       {imageError ? (
         <View
+          pointerEvents="box-none"
           style={{
             position: 'absolute',
             top: 0,

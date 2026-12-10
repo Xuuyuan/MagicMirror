@@ -47,7 +47,7 @@ export async function requestWithTimeout(
   const record = async (outcome: string, status?: number, response?: Response) => {
     if (!endpoint && !debug) return;
     let responseBody: string | undefined;
-    let responseHeaders: Record<string, string> | undefined;
+    let responseHeaders: Record<string, string> = {};
     if (debug && response) {
       responseHeaders = Object.fromEntries(response.headers.entries());
       if (typeof response.clone === 'function') {
@@ -60,10 +60,11 @@ export async function requestWithTimeout(
     }
     recordDiagnostic({
       at: new Date().toISOString(),
-      endpoint: endpoint ?? url,
+      endpoint: endpoint && !endpoint.startsWith('net/') ? endpoint : url,
       durationMs: Date.now() - started,
       status,
       outcome,
+      method: init.method ?? 'GET',
       ...metadata,
       ...(request ? { request } : {}),
       ...(debug && response

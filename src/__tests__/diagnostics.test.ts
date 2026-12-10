@@ -21,50 +21,38 @@ describe('debug diagnostics', () => {
     expect(diagnosticSnapshot()).toEqual([]);
   });
 
-  it('retains complete native request and response fields in debug mode', () => {
+  it('retains complete WebView requests and JSON responses in debug mode only', () => {
+    const url = 'https://example.invalid/data?examId=fictional';
+    const body = JSON.stringify({ example: 'x'.repeat(4096) });
+    const request = { url, method: 'POST', headers: { Cookie: 'fictional' }, body: 'fictional=1' };
+    const response = { status: 200, headers: { 'content-type': 'application/json' }, body };
+    const raw = JSON.stringify({ kind: 'debug-net', endpoint: url, request, response });
+    expect(recordWebViewMessage(raw)).toBeUndefined();
+    expect(diagnosticSnapshot()).toEqual([]);
     setDiagnosticDebugMode(true);
-    recordDiagnostic({
-      at: 'now',
-      endpoint: 'https://example.invalid/login',
-      outcome: 'response',
-      request: {
-        url: 'https://example.invalid/login',
-        method: 'POST',
-        headers: { Authorization: 'secret' },
-        body: '{"password":"secret"}',
-      },
-      response: {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-        body: '{"token":"secret"}',
-      },
-    });
-    expect(diagnosticSnapshot()[0]).toMatchObject({
-      request: { headers: { Authorization: 'secret' }, body: '{"password":"secret"}' },
-      response: { body: '{"token":"secret"}' },
-    });
+    expect(recordWebViewMessage(raw)).toBe(`调试请求 POST ${url}`);
+    expect(diagnosticSnapshot()).toEqual([expect.objectContaining({ request, response })]);
   });
 
-  it('accepts complete WebView request and response payloads only in debug mode', () => {
+  it('continues to summarize ordinary WebView network events', () => {
     setDiagnosticDebugMode(true);
+    const secret = 'fictional-sensitive-value';
     expect(
       recordWebViewMessage(
         JSON.stringify({
-          kind: 'debug-net',
-          endpoint: 'https://example.invalid/data',
-          request: {
-            url: 'https://example.invalid/data',
-            method: 'POST',
-            headers: { Cookie: 'secret' },
-            body: 'password=secret',
-          },
-          response: { status: 200, headers: {}, body: '{"ok":true}' },
+          kind: 'net',
+          endpoint: `https://hfs-be.yunxiao.com/v4/exam/${secret}?student=${secret}`,
+          method: secret,
+          status: 403,
+          code: 12,
+          risk: true,
+          headers: secret,
         }),
       ),
-    ).toContain('POST');
-    expect(diagnosticSnapshot()[0]).toMatchObject({
-      request: { body: 'password=secret' },
-      response: { body: '{"ok":true}' },
-    });
+    ).toBe('OTHER hfs/exam-detail status=403 code=12 风控');
+    expect(diagnosticSnapshot()).toEqual([
+      expect.objectContaining({ endpoint: 'hfs/exam-detail', outcome: 'risk-rejected', code: 12 }),
+    ]);
+    expect(JSON.stringify(diagnosticSnapshot())).not.toContain(secret);
   });
 });

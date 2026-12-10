@@ -28,6 +28,8 @@ jest.mock('../services/accounts', () => ({
     signal: AbortSignal,
   ) => callback(mockProvider, mockSession, signal),
 }));
+jest.mock('../providers/registry', () => ({}));
+jest.mock('../storage/accounts', () => ({}));
 jest.mock('../sheet-image', () => {
   const { archivedSheetMessage } = jest.requireActual<{
     archivedSheetMessage: string;
@@ -40,7 +42,7 @@ jest.mock('../sheet-image', () => {
       sheets: AnswerSheet[];
       onImageError?: (message: string) => void;
     }) => (
-      <div data-regions={sheets.length}>
+      <div data-regions={sheets.length} data-url={sheets[0]?.url}>
         <button onClick={() => onImageError?.(archivedSheetMessage)}>归档</button>
       </div>
     ),
@@ -52,7 +54,13 @@ jest.mock('../sheet-archive', () => ({
 jest.mock('react-native', () => ({
   Modal: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  Pressable: () => null,
+  Pressable: ({
+    onPress,
+    accessibilityLabel,
+  }: {
+    onPress: () => void;
+    accessibilityLabel: string;
+  }) => <button aria-label={accessibilityLabel} onClick={onPress} />,
   StyleSheet: { absoluteFill: {} },
 }));
 jest.mock('../ui', () => ({
@@ -99,7 +107,7 @@ async function render(
         revision={revision}
         examId="fictional-exam"
         subjectId="fictional-paper"
-        headers={{ Referer: 'https://fictional.example' }}
+        headers={{ Cookie: 'fictional-cookie', Referer: 'https://fictional.example' }}
         onDismiss={jest.fn()}
         onLongPress={jest.fn()}
       />,
@@ -145,6 +153,28 @@ it('switches an archived student image to the compact archive notice', async () 
   expect(container.querySelector('[data-archive-notice]')).not.toBeNull();
   expect(container.querySelector('[data-regions]')).toBeNull();
 });
+it('tries the same image again after the archive notice is dismissed and the question reopened', async () => {
+  mockData = [sheet];
+  await render(student);
+  await act(async () => container.querySelector('button')!.click());
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('[aria-label="关闭归档提示"]')!.click(),
+  );
+  await render();
+  await render(student);
+  expect(container.querySelector('[data-url]')?.getAttribute('data-url')).toBe(sheet.url);
+  expect(container.querySelector('[data-archive-notice]')).toBeNull();
+});
+it('shows a new response instead of reusing the previous archive notice', async () => {
+  mockData = [sheet];
+  await render(student);
+  await act(async () => container.querySelector('button')!.click());
+  const newUrl = 'https://fictional.example/new-answer.jpg';
+  mockData = [{ ...sheet, url: newUrl }];
+  await render(student);
+  expect(container.querySelector('[data-url]')?.getAttribute('data-url')).toBe(newUrl);
+  expect(container.querySelector('[data-archive-notice]')).toBeNull();
+});
 it('preserves the legacy single-image method for existing providers', async () => {
   delete mockProvider.getQuestionAnswerSheets;
   mockSingle.mockResolvedValue(sheet);
@@ -180,11 +210,32 @@ it.each(['answer', 'stem'] as const)('keeps %s images and their existing headers
       ...sheet,
       subject: '作文',
       subjectId: 'fictional-paper',
-      headers: { Referer: 'https://fictional.example' },
+      headers: { Cookie: 'fictional-cookie', Referer: 'https://fictional.example' },
     },
   ]);
   expect(mockPlural).not.toHaveBeenCalled();
 });
+it.each(['answer', 'stem'] as const)(
+  'drops report headers on cross-origin %s images',
+  async (kind) => {
+    const url = 'https://storage.example/fictional.jpg?signature=fictional';
+    await render({
+      question: {
+        ...student.question,
+        providerContext: {
+          correctAnswer: url,
+          testImage: url,
+          downloadImageWithoutCredentials: 'true',
+        },
+      },
+      kind,
+    });
+    const [image] = await mockOptions.queryFn({ signal: new AbortController().signal });
+    expect(image.url).toBe(url);
+    expect(image.headers).toBeUndefined();
+    expect(image.downloadWithoutCredentials).toBe(true);
+  },
+);
 it('does not enable a query without a selected question or an account revision', async () => {
   await render();
   expect(mockOptions.enabled).toBe(false);

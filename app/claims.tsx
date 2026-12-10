@@ -3,6 +3,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { Button, Text } from 'react-native-paper';
 import { useAccounts } from '@/src/accounts-context';
 import { unclaimedExamsQueryOptions } from '@/src/services/queries';
+import { radius, tabularNumStyle } from '@/src/theme';
 import { Screen, Header, Body, Card, ErrorCard, LoadingState } from '@/src/ui';
 
 export default function Claims() {
@@ -33,10 +34,17 @@ export default function Claims() {
         {query.data?.length ? (
           query.data.map((exam) => (
             <Card key={exam.id}>
-              <Text variant="titleMedium">{exam.name}</Text>
-              {exam.date ? <Text>{exam.date}</Text> : null}
+              <Text variant="titleMedium" style={{ fontWeight: '700' }}>
+                {exam.name}
+              </Text>
+              {exam.date ? (
+                <Text variant="bodySmall" style={[tabularNumStyle, { opacity: 0.72 }]}>
+                  {exam.date}
+                </Text>
+              ) : null}
               <Button
                 mode="contained"
+                style={{ borderRadius: radius.md }}
                 onPress={() =>
                   router.push({
                     pathname: '/claim' as never,

@@ -30,7 +30,18 @@ export function AppProviders() {
   }, []);
   const theme = useMemo(() => {
     const base = dark ? MD3DarkTheme : MD3LightTheme;
-    return { ...base, colors: { ...base.colors, ...schemeColors(seedColor, dark) } };
+    const generated = schemeColors(seedColor, dark);
+    return {
+      ...base,
+      colors: {
+        ...base.colors,
+        ...generated,
+        elevation: {
+          ...(base.colors.elevation ?? {}),
+          ...(generated.elevation ?? {}),
+        },
+      },
+    };
   }, [seedColor, dark]);
   return (
     <SafeAreaProvider>
@@ -45,7 +56,7 @@ export function AppProviders() {
               <Stack
                 screenOptions={{
                   headerShown: false,
-                  animation: 'fade',
+                  animation: 'slide_from_right',
                   statusBarStyle: dark ? 'light' : 'dark',
                   contentStyle: { backgroundColor: theme.colors.background },
                 }}

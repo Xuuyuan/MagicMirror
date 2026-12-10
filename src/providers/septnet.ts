@@ -314,12 +314,49 @@ export interface SeptnetOptions {
   random?: (size: number) => Uint8Array;
 }
 
+type RecentExam = {
+  location?: { offset: number; expiresAt: number };
+  union?: { value: boolean; expiresAt: number };
+  subjectsRequest?: symbol;
+};
+const recentExamTtlMs = 60_000;
+const recentExamLimit = 96;
+
 export function createSeptnetProvider(options: SeptnetOptions = {}): ScoreProvider {
   const providerId = 'septnet';
   const transport: FetchTransport = options.transport ?? ((...args) => fetch(...args));
   const random = options.random ?? ((size: number) => getRandomBytes(size));
   // 弱引用让交出去的会话在本地失效，而不必长期持有 token。
   const revoked = new WeakSet<AuthSession>();
+  const recentExams = new Map<string, RecentExam>();
+
+  function examCacheScope(session: AuthSession): string {
+    const data = session.providerContext;
+    return JSON.stringify([
+      session.accountId,
+      session.accessToken,
+      data?.loginMethod,
+      data?.schoolGuid,
+      data?.grade,
+      data?.ruCode,
+      data?.wafCookie,
+    ]);
+  }
+
+  function examCacheKey(session: AuthSession, examId: string): string {
+    return `${examCacheScope(session)}:${examId}`;
+  }
+
+  function rememberExam(key: string): RecentExam {
+    const entry = recentExams.get(key) ?? {};
+    recentExams.delete(key);
+    recentExams.set(key, entry);
+    if (recentExams.size > recentExamLimit) {
+      const oldest = recentExams.keys().next().value;
+      if (oldest !== undefined) recentExams.delete(oldest);
+    }
+    return entry;
+  }
 
   function assertSession(session: AuthSession): void {
     if (
@@ -618,25 +655,167 @@ export function createSeptnetProvider(options: SeptnetOptions = {}): ScoreProvid
     }
   }
 
-  /** 列表接口不带考试名，故按页回查，避免伪造名称。 */
-  async function findExam(
-    session: AuthSession,
-    examId: string,
-    options?: ProviderRequestOptions,
-    rows = 8,
-    maxPages = 100,
-  ) {
+  /** 优先读取刚浏览过的页，仍由最新列表行确认考试及其开放状态。 */
+  async function findExam(session: AuthSession, examId: string, options?: ProviderRequestOptions) {
+    const rows = 8;
+    const location = recentExams.get(examCacheKey(session, examId))?.location;
+    const hint =
+      location && location.offset > 0 && location.expiresAt > Date.now()
+        ? location.offset
+        : undefined;
+    let hintedPage: z.infer<typeof examPageSchema> | undefined;
+    if (hint !== undefined) {
+      try {
+        hintedPage = await examPage(session, hint, rows, options);
+      } catch (error) {
+        throwIfAborted(options?.signal);
+        if (
+          !(error instanceof ProviderError) ||
+          !['NETWORK', 'NOT_FOUND', 'UNKNOWN'].includes(error.code)
+        )
+          throw error;
+      }
+    }
+    const fromHint = hintedPage?.list.find((item) => item.examGuid === examId);
+    if (fromHint) return fromHint;
+
     let offset = 0;
-    for (let page = 0; page < maxPages; page += 1) {
-      const data = await examPage(session, offset, rows, options);
+    for (let page = 0; page < 100; page += 1) {
+      const data =
+        offset === hint && hintedPage ? hintedPage : await examPage(session, offset, rows, options);
       const found = data.list.find((item) => item.examGuid === examId);
-      if (found) return found;
+      if (found) {
+        throwIfAborted(options?.signal);
+        rememberExam(examCacheKey(session, examId)).location = {
+          offset,
+          expiresAt: Date.now() + recentExamTtlMs,
+        };
+        return found;
+      }
       if (data.list.length < rows) break;
       const nextOffset = data.startIndex ?? offset + rows;
       if (nextOffset <= offset) break;
       offset = nextOffset;
     }
     throw new ProviderError('NOT_FOUND', '在最近的考试中没有找到该考试');
+  }
+
+  async function examSubjects(
+    session: AuthSession,
+    params: { examGuid: string; schoolGuid: string; grade: string },
+    options?: ProviderRequestOptions,
+  ) {
+    throwIfAborted(options?.signal);
+    assertSession(session);
+    const key = examCacheKey(session, params.examGuid);
+    const recent = rememberExam(key);
+    const request = Symbol();
+    recent.subjectsRequest = request;
+    recent.union = undefined;
+    const data = parse(
+      subjectsSchema,
+      await encryptedPost(session, 'Question/Subjects', params, options),
+      '科目列表',
+    );
+    throwIfAborted(options?.signal);
+    if (
+      recentExams.get(key) === recent &&
+      recent.subjectsRequest === request &&
+      data.exam_info?.isUnion !== undefined
+    )
+      recent.union = { value: data.exam_info.isUnion, expiresAt: Date.now() + recentExamTtlMs };
+    return data;
+  }
+
+  async function examReportInputs(
+    session: AuthSession,
+    examId: string,
+    options?: ProviderRequestOptions,
+  ) {
+    if (!/^[A-Za-z0-9-]{8,64}$/.test(examId)) throw new ProviderError('NOT_FOUND', '考试标识无效');
+    const exam = await findExam(session, examId, options);
+    if (exam.authView !== undefined && exam.authView >= 1) {
+      recentExams.delete(examCacheKey(session, examId));
+      throw new ProviderError('NOT_FOUND', '该考试需先在官方 App 载入或认领后才能查看');
+    }
+    const target = context(session);
+    const params = { examGuid: examId, schoolGuid: target.schoolGuid, grade: target.grade };
+    const config = parse(
+      configSchema,
+      await encryptedPost(session, 'Question/Config', params, options),
+      '考试配置',
+    );
+    if (config.config?.CloseCF === true) {
+      recentExams.delete(examCacheKey(session, examId));
+      throw new ProviderError('NOT_FOUND', '本场考试主办方已关闭');
+    }
+    const subjects = await examSubjects(session, params, options);
+    if (!config.charge) throw new ProviderError('UNKNOWN', '七天学堂考试配置缺少权限信息');
+    return { exam, params, subjects };
+  }
+
+  async function examScoreRows(
+    session: AuthSession,
+    { params, subjects }: Awaited<ReturnType<typeof examReportInputs>>,
+    options?: ProviderRequestOptions,
+  ) {
+    async function scoreReport(km: string) {
+      return parse(
+        reportSchema,
+        await encryptedPost(session, 'Question/ScoreReport', { ...params, km }, options),
+        '成绩明细',
+      );
+    }
+    const merged = new Map<string, z.infer<typeof reportRowSchema>>();
+    function collect(report: z.infer<typeof reportSchema>) {
+      for (const row of report.km_list ?? []) if (!merged.has(row.km)) merged.set(row.km, row);
+    }
+    // 总分报告通常包含全部科目的成绩；其他请求仅补取未覆盖且可用的科目。
+    const totalReport = await scoreReport('总分');
+    collect(totalReport);
+    const missing = subjects.list.filter(
+      (subject) =>
+        subject.km !== '总分' &&
+        subject.code !== -1 &&
+        subject.code !== -2 &&
+        !merged.has(subject.km),
+    );
+    await Promise.all(missing.map((subject) => scoreReport(subject.km).then(collect)));
+    return { merged, info: totalReport.km_info };
+  }
+
+  async function paperSubject(
+    session: AuthSession,
+    examId: string,
+    subjectId: string,
+    options?: ProviderRequestOptions,
+  ) {
+    const inputs = await examReportInputs(session, examId, options);
+    const candidates = inputs.subjects.list.filter((item) => item.km === subjectId);
+    if (
+      subjectId === '总分' ||
+      candidates.some(
+        (item) => item.code === -1 || item.code === -2 || item.codeDesc === '缺考科目',
+      )
+    )
+      return undefined;
+    const subject = candidates[0];
+    // 当前开放的考试、明确考试科目且有本人作答记录时，原卷不依赖成绩报告。
+    if (
+      inputs.exam.authView !== 0 ||
+      candidates.length !== 1 ||
+      subject?.code !== 0 ||
+      subject.codeDesc !== '考试科目' ||
+      !subject.responseGuid?.trim()
+    ) {
+      const { merged } = await examScoreRows(session, inputs, options);
+      const row = merged.get(subjectId);
+      if (!row || row.kmTag === -2 || row.score === '缺考') return undefined;
+    }
+    return {
+      subject: subjectId,
+      providerContext: subject?.srcKm ? { srcKm: subject.srcKm } : undefined,
+    };
   }
 
   /**
@@ -654,11 +833,7 @@ export function createSeptnetProvider(options: SeptnetOptions = {}): ScoreProvid
     if (!subjectId) return [];
     const target = context(session);
     const params = { examGuid: examId, schoolGuid: target.schoolGuid, grade: target.grade };
-    const subjects = parse(
-      subjectsSchema,
-      await encryptedPost(session, 'Question/Subjects', params, options),
-      '科目列表',
-    );
+    const subjects = await examSubjects(session, params, options);
     const sheets: AnswerSheet[] = [];
     for (const subject of subjects.list) {
       if (subject.km !== subjectId) continue;
@@ -811,38 +986,48 @@ export function createSeptnetProvider(options: SeptnetOptions = {}): ScoreProvid
         throw new ProviderError('UNKNOWN', '分页参数无效');
       const data = await examPage(session, start, 8, options);
       const target = context(session);
+      throwIfAborted(options?.signal);
+      for (const exam of data.list) {
+        const key = examCacheKey(session, exam.examGuid);
+        if (exam.authView !== 0) recentExams.delete(key);
+        const recent = rememberExam(key);
+        recent.location = { offset: start, expiresAt: Date.now() + recentExamTtlMs };
+      }
       return Promise.all(
         data.list.map(async (exam) => {
           // 列表不返回联考属性，只为已可查看考试补取官方科目信息；失败时不猜测校考。
-          const metadata =
-            exam.authView === 0
-              ? await optionalReport(
-                  async () =>
-                    parse(
-                      subjectsSchema,
-                      await encryptedPost(
-                        session,
-                        'Question/Subjects',
-                        {
-                          examGuid: exam.examGuid,
-                          schoolGuid: target.schoolGuid,
-                          grade: target.grade,
-                        },
-                        options,
-                      ),
+          let isUnion: boolean | undefined;
+          if (exam.authView === 0) {
+            const cached = recentExams.get(examCacheKey(session, exam.examGuid))?.union;
+            isUnion =
+              cached && cached.expiresAt > Date.now()
+                ? cached.value
+                : (
+                    await optionalReport(
+                      async () =>
+                        (
+                          await examSubjects(
+                            session,
+                            {
+                              examGuid: exam.examGuid,
+                              schoolGuid: target.schoolGuid,
+                              grade: target.grade,
+                            },
+                            options,
+                          )
+                        ).exam_info?.isUnion,
                       '考试属性',
-                    ).exam_info,
-                  '考试属性',
-                  options,
-                )
-              : undefined;
+                      options,
+                    )
+                  ).data;
+          }
           return {
             id: exam.examGuid,
             name: exam.examName,
             date: exam.time,
             category: (exam.type ?? '').trim() || '其它',
             hasResult: exam.authView === 0,
-            ...(metadata?.data?.isUnion !== undefined ? { isUnion: metadata.data.isUnion } : {}),
+            ...(isUnion !== undefined ? { isUnion } : {}),
           };
         }),
       );
@@ -851,6 +1036,7 @@ export function createSeptnetProvider(options: SeptnetOptions = {}): ScoreProvid
       if (!/^[A-Za-z0-9-]{8,64}$/.test(examId))
         throw new ProviderError('NOT_FOUND', '考试标识无效');
       await formPost(session, 'exam/SetView', { examGuid: examId }, options);
+      recentExams.delete(examCacheKey(session, examId));
     },
     async getUnclaimedExams(session, options?: ProviderRequestOptions): Promise<UnclaimedExam[]> {
       const target = context(session);
@@ -905,70 +1091,12 @@ export function createSeptnetProvider(options: SeptnetOptions = {}): ScoreProvid
       if (!/^[A-Za-z0-9-]{8,64}$/.test(examId) || !studentCode)
         throw new ProviderError('NOT_FOUND', '认领参数无效');
       await formPost(session, 'exam/claimExam', { examGuid: examId, studentCode }, options);
+      recentExams.delete(examCacheKey(session, examId));
     },
     async getExamResult(session, examId, options?: ProviderRequestOptions) {
-      if (!/^[A-Za-z0-9-]{8,64}$/.test(examId))
-        throw new ProviderError('NOT_FOUND', '考试标识无效');
-      const exam = await findExam(session, examId, options);
-      if (exam.authView !== undefined && exam.authView >= 1) {
-        throw new ProviderError('NOT_FOUND', '该考试需先在官方 App 载入或认领后才能查看');
-      }
-      const target = context(session);
-      const params = { examGuid: examId, schoolGuid: target.schoolGuid, grade: target.grade };
-      const config = parse(
-        configSchema,
-        await encryptedPost(session, 'Question/Config', params, options),
-        '考试配置',
-      );
-      if (config.config?.CloseCF === true)
-        throw new ProviderError('NOT_FOUND', '本场考试主办方已关闭');
-      const subjects = parse(
-        subjectsSchema,
-        await encryptedPost(session, 'Question/Subjects', params, options),
-        '科目列表',
-      );
-      if (!config.charge) throw new ProviderError('UNKNOWN', '七天学堂考试配置缺少权限信息');
-      // code === -1 表示该科目不可用；总分行的 code 是 -2，属正常行。
-      const rows = subjects.list.filter((item) => item.code !== -1);
-      const scoreable = rows.filter((item) => item.km !== '总分' && item.code !== -2);
-      const merged = new Map<string, z.infer<typeof reportRowSchema>>();
-      let info: z.infer<typeof reportSchema>['km_info'];
-      // 实测：`km=总分` 那一次返回**全部行**（科目行 + 总分行），而 `km=<科目>` 的 km_list 为空，
-      // 因此以「总分」为主调用；仅对未被覆盖的科目做兜底补取（补取也可能为空，属正常）。
-      const collect = (report: z.infer<typeof reportSchema>) => {
-        info = info ?? report.km_info;
-        for (const row of report.km_list ?? []) if (!merged.has(row.km)) merged.set(row.km, row);
-      };
-      collect(
-        parse(
-          reportSchema,
-          await encryptedPost(
-            session,
-            'Question/ScoreReport',
-            {
-              ...params,
-              km: '总分',
-            },
-            options,
-          ),
-          '成绩明细',
-        ),
-      );
-      // 兜底补取彼此独立且 collect 是同步归并（科目名各不相同），并发执行缩短串行往返等待。
-      const missing = scoreable.filter((subject) => !merged.has(subject.km));
-      await Promise.all(
-        missing.map((subject) =>
-          encryptedPost(
-            session,
-            'Question/ScoreReport',
-            {
-              ...params,
-              km: subject.km,
-            },
-            options,
-          ).then((data) => collect(parse(reportSchema, data, '成绩明细'))),
-        ),
-      );
+      const inputs = await examReportInputs(session, examId, options);
+      const { exam, subjects } = inputs;
+      const { merged, info } = await examScoreRows(session, inputs, options);
       const total = merged.get('总分') ?? [...merged.values()].find((row) => row.kmTag === -2);
       const rawTotalScore = numericScore(total?.score ?? info?.score);
       const scaledTotalScore = assignedScore(total);
@@ -1063,7 +1191,7 @@ export function createSeptnetProvider(options: SeptnetOptions = {}): ScoreProvid
             };
           }),
         totalScore,
-        maxTotalScore: maxTotalScore ?? 0,
+        maxTotalScore,
         ...(scaledTotalScore !== undefined && rawTotalScore !== undefined
           ? { originalTotalScore: rawTotalScore }
           : {}),
@@ -1188,11 +1316,10 @@ export function createSeptnetProvider(options: SeptnetOptions = {}): ScoreProvid
       cachedResult,
       options?: ProviderRequestOptions,
     ): Promise<AnswerSheet[]> {
-      const result =
+      const subject =
         cachedResult?.examId === examId
-          ? cachedResult
-          : await this.getExamResult(session, examId, options);
-      const subject = locateSubject(result, subjectId);
+          ? locateSubject(cachedResult, subjectId)
+          : await paperSubject(session, examId, subjectId, options);
       if (!subject) throw new ProviderError('NOT_FOUND', '该科目不可用或已标记缺考');
       const target = context(session);
       const ctx = subject.providerContext ?? {};
@@ -1412,6 +1539,8 @@ export function createSeptnetProvider(options: SeptnetOptions = {}): ScoreProvid
     },
     async logout(session) {
       revoked.add(session);
+      const scope = `${examCacheScope(session)}:`;
+      for (const key of recentExams.keys()) if (key.startsWith(scope)) recentExams.delete(key);
     },
   };
 }

@@ -20,7 +20,7 @@ accessToken 为 JWT，有效期仅 900 秒；Provider 按 `expiresIn` 设置会�
 | 统一模型 | 平台接口 | 说明 |
 | --- | --- | --- |
 | 学生信息 | `GET /students` | 取默认绑定；学校、年级来自绑定信息 |
-| 考试列表 | `GET /exams` | 无分页参数，Provider 在内存中按 5 场一页切片 |
+| 考试列表 | `GET /exams` | 无分页参数，首屏和刷新重新取完整列表。同一会话和绑定学生的后续页从当前快照按 5 场切片。查看成绩仍实时核对考试是否在列表中 |
 | 成绩 | `GET /exams/{examId}/subjects` | 首行为总分汇总（`subjectId=0`、科目名为空）；科目 `score` 是字符串（如 `"107.00"`）。`classRank/gradeRank` 映射名次，`beatGrade` 映射 `gradePercentile`（“超过 X%”），班级/年级均分进入科目 `providerContext` |
 | 科目明细 | `GET /exams/{examId}/subjects/{subjectId}/detail` 与 `/small-scores` | `paperBrief` 映射客观/主观题小结；小分 `tihao`（如 `1.1`、`2.15.1`）作题目标识，`questionType` `1`/`2` 映射客观/主观，客观题带 `stuAnswer`/`answer`；小分缺失不阻断科目页，仅提示。拆分卷（无逐题数据）实测：`paperBrief[].score` 为 `null`、`/small-scores` 与 `/question-analysis` 返回空数组，科目分数/名次/均分仍完整——Provider 跳过没有得分的分段小结，页面只显示分数、统计与“本场考试未提供逐题数据”提示 |
 | 答题卡 | `GET /papers/{subjectId}/answer-sheet` | `imgs[]` 为 `ossimage.haitunyuejuan.com` 的 **http 免鉴权直链**，URL 即访问凭据；Provider 只对平台自有域名（`haitunyuejuan.com`）的直链把 scheme 升级为 https 再交给界面——App 的 Android 网络安全配置禁止明文流量（见 `plugins/with-report-network.js`，仅放行百分智），而该 OSS 主机实测同样支持 https；返回 `watermarked: false`。官方客户端的分数标注（“10分/15分”等）是覆盖层渲染，原始扫描件不含，因此不提供带水印版本 |

@@ -4,6 +4,7 @@ import AccountEdit from '../../app/account-edit';
 import { accountStorage } from '../storage/accounts';
 import { authenticateAccount } from '../services/accounts';
 import { takeWebLoginCredentials } from '../services/web-login-draft';
+import { backOrHome } from '../ui';
 
 type Root = { render: (element: ReactNode) => void; unmount: () => void };
 const { createRoot } = jest.requireActual<{ createRoot: (element: Element) => Root }>(
@@ -174,6 +175,8 @@ it.each([undefined, 'miniapp'])(
     await click('登录并保存');
     expect(authenticateAccount).toHaveBeenLastCalledWith(
       expect.objectContaining({ loginMethod: loginMethod ?? 'app', password: '' }),
+      expect.any(Function),
+      expect.any(AbortSignal),
     );
     await click(loginMethod === 'miniapp' ? '官方APP登录' : '小程序登录');
     expect(input('密码')).toBeNull();
@@ -183,6 +186,8 @@ it.each([undefined, 'miniapp'])(
         loginMethod: loginMethod === 'miniapp' ? 'app' : 'miniapp',
         password: '',
       }),
+      expect.any(Function),
+      expect.any(AbortSignal),
     );
   },
 );
@@ -199,6 +204,8 @@ it('切换离开七天平台时隐藏并清除登录通道', async () => {
   await click('登录并保存');
   expect(authenticateAccount).toHaveBeenLastCalledWith(
     expect.objectContaining({ providerId: 'other', loginMethod: undefined }),
+    expect.any(Function),
+    expect.any(AbortSignal),
   );
 });
 function input(label: string) {
@@ -239,7 +246,9 @@ it('shows saved status and cancels replacement without submitting the discarded 
   expect(input('密码')).toBeNull();
   await click('登录并保存');
   expect(authenticateAccount).toHaveBeenCalledWith(
-    expect.objectContaining({ id: saved.id, password: '' }),
+    expect.objectContaining({ id: saved.id, expectedRevision: 'r1', password: '' }),
+    expect.any(Function),
+    expect.any(AbortSignal),
   );
 });
 
@@ -264,7 +273,29 @@ it('submits the newly entered password during replacement', async () => {
   await click('登录并保存');
   expect(authenticateAccount).toHaveBeenCalledWith(
     expect.objectContaining({ password: 'fictional-replacement-password' }),
+    expect.any(Function),
+    expect.any(AbortSignal),
   );
+});
+
+it('leaving the edit screen before login finishes cancels the attempt and suppresses navigation', async () => {
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  jest.mocked(authenticateAccount).mockImplementationOnce(async () => {
+    await pending;
+    return { ...saved, revision: 'r2' };
+  });
+  await render();
+  await click('登录并保存');
+  const [, , signal] = jest.mocked(authenticateAccount).mock.calls[0];
+  expect(signal?.aborted).toBe(false);
+
+  await act(async () => root.render(null));
+  expect(signal?.aborted).toBe(true);
+  await act(async () => finish());
+  expect(backOrHome).not.toHaveBeenCalled();
 });
 
 it('requires credentials before official login and hands them off without route secrets', async () => {

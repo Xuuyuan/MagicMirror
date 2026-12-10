@@ -18,7 +18,7 @@ const { createRoot } = jest.requireActual<{ createRoot: (element: Element) => Ro
   'react-dom/client',
 );
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-const mockParams: { accountId: string; examId: string; subjectId?: string } = {
+const mockParams: { accountId: string; examId: string; subjectId?: string; reportId?: string } = {
   accountId: 'fictional-account',
   examId: 'fictional-exam',
   subjectId: 'fictional-subject',
@@ -28,6 +28,8 @@ const mockGetPaperImages = jest.fn<Promise<AnswerSheet[]>, unknown[]>();
 const mockGetSheetArchiveState = jest.fn<Promise<SheetArchiveState>, unknown[]>();
 const mockRestoreSheetArchive = jest.fn<Promise<void>, unknown[]>();
 const mockImageErrorCallbacks = new Map<string, (message?: string) => void>();
+const mockImageLoadCallbacks = new Map<string, () => void>();
+let mockWindowStart = 0;
 const mockProvider = {
   getExamResult: async () => ({ examId: mockParams.examId, examName: '虚构考试', subjects: [] }),
   getAnswerSheets: mockGetAnswerSheets,
@@ -52,6 +54,31 @@ jest.mock('../services/accounts', () => ({
     ),
 }));
 jest.mock('react-native', () => ({
+  FlatList: ({
+    data,
+    keyExtractor,
+    renderItem,
+    initialNumToRender,
+    ListEmptyComponent,
+  }: {
+    data: AnswerSheet[];
+    keyExtractor: (item: AnswerSheet) => string;
+    renderItem: (info: { item: AnswerSheet; index: number }) => ReactNode;
+    initialNumToRender: number;
+    ListEmptyComponent: ReactNode;
+  }) => (
+    <section>
+      {data.length
+        ? data
+            .slice(mockWindowStart, mockWindowStart + initialNumToRender)
+            .map((item, offset) => (
+              <div key={keyExtractor(item)}>
+                {renderItem({ item, index: mockWindowStart + offset })}
+              </div>
+            ))
+        : ListEmptyComponent}
+    </section>
+  ),
   Pressable: ({
     children,
     onPress,
@@ -82,12 +109,14 @@ jest.mock('react-native-paper', () => ({
     children,
     onPress,
     loading,
+    disabled,
   }: {
     children: ReactNode;
     onPress: () => void;
     loading?: boolean;
+    disabled?: boolean;
   }) => (
-    <button onClick={onPress} aria-busy={loading}>
+    <button onClick={onPress} aria-busy={loading} disabled={disabled}>
       {children}
     </button>
   ),
@@ -119,37 +148,48 @@ jest.mock('../sheet-image', () => ({
     sheet,
     reloadKey,
     onError,
+    onLoaded,
+    shouldForceRefresh,
   }: {
     sheet: AnswerSheet;
     reloadKey: number;
     onError: (message?: string) => void;
+    onLoaded?: () => void;
+    shouldForceRefresh?: () => boolean;
   }) => {
     mockImageErrorCallbacks.set(sheet.url, onError);
+    if (onLoaded) mockImageLoadCallbacks.set(sheet.url, onLoaded);
     return (
       <img
         alt={sheet.subject}
         src={sheet.url}
         data-headers={JSON.stringify(sheet.headers)}
         data-reload-key={reloadKey}
+        data-force-refresh={shouldForceRefresh?.()}
         onError={() => onError()}
+        onLoad={onLoaded}
       />
     );
   },
   SheetViewerModal: ({
-    sheet,
+    sheets,
+    initialIndex = 0,
     onDismiss,
     onLongPress,
   }: {
-    sheet?: AnswerSheet;
+    sheets?: AnswerSheet[];
+    initialIndex?: number;
     onDismiss: () => void;
     onLongPress: (sheet: AnswerSheet) => void;
-  }) =>
-    sheet ? (
+  }) => {
+    const sheet = sheets?.[initialIndex];
+    return sheet ? (
       <aside data-viewer={sheet.url}>
         <button onClick={onDismiss}>关闭预览</button>
         <button onClick={() => onLongPress(sheet)}>预览长按</button>
       </aside>
-    ) : null,
+    ) : null;
+  },
 }));
 jest.mock('../sheet-actions', () => ({
   SheetActionsSheet: ({ sheet, onDismiss }: { sheet?: AnswerSheet; onDismiss: () => void }) =>
@@ -181,7 +221,7 @@ const routes = [
   {
     Page: ExamPapers,
     title: '试卷原卷',
-    empty: '平台未提供本科目原卷。',
+    empty: '原卷为联考/学校管理员上传。\n若管理员未上传，无法在此查看。',
     refresh: '重新获取原卷',
     fetch: mockGetPaperImages,
     other: mockGetAnswerSheets,
@@ -193,8 +233,11 @@ let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 let client: QueryClient;
 beforeEach(() => {
+  mockWindowStart = 0;
   mockImageErrorCallbacks.clear();
+  mockImageLoadCallbacks.clear();
   mockParams.subjectId = 'fictional-subject';
+  mockParams.reportId = undefined;
   mockGetAnswerSheets.mockReset().mockResolvedValue(sheets);
   mockGetPaperImages.mockReset().mockResolvedValue(papers);
   mockGetSheetArchiveState.mockReset().mockResolvedValue({ tier: 'cold', restoring: false });
@@ -240,6 +283,14 @@ async function click(text: string) {
 }
 async function failImage(index: number) {
   await act(async () => container.querySelectorAll('img')[index].dispatchEvent(new Event('error')));
+}
+
+function waitForSheets() {
+  let resolve!: (sheets: AnswerSheet[]) => void;
+  const promise = new Promise<AnswerSheet[]>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
 }
 
 describe.each(routes)('$title', (route) => {
@@ -392,13 +443,22 @@ describe.each(routes)('$title', (route) => {
     await waitFor(() => expect(container.querySelectorAll('img')).toHaveLength(2));
     await failImage(0);
     const next = route.data.map((sheet) => ({ ...sheet, url: `${sheet.url}?renewed=1` }));
-    route.fetch.mockResolvedValueOnce(next);
+    const response = waitForSheets();
+    route.fetch.mockReturnValueOnce(response.promise);
     await click(route.refresh);
+    await waitFor(() => expect(route.fetch).toHaveBeenCalledTimes(2));
+    expect(container.querySelector('img')?.getAttribute('src')).toBe(route.data[0].url);
+    expect(container.querySelector('img')?.getAttribute('data-reload-key')).toBe('0');
+    expect(container.textContent).toContain('图片链接可能已过期');
+    await click(route.refresh);
+    expect(route.fetch).toHaveBeenCalledTimes(2);
+    await act(async () => response.resolve(next));
     await waitFor(() =>
       expect(container.querySelector('img')?.getAttribute('src')).toBe(next[0].url),
     );
     expect(container.textContent).not.toContain('图片链接可能已过期');
     expect(container.querySelector('img')?.getAttribute('data-reload-key')).toBe('1');
+    expect(container.querySelector('img')?.getAttribute('data-force-refresh')).toBe('false');
     expect(route.fetch).toHaveBeenCalledTimes(2);
   });
   it.each([0, 1])('仅第 %s 张失败时显示错误，列表重排后仍跟随对应图片', async (index) => {
@@ -442,22 +502,208 @@ describe.each(routes)('$title', (route) => {
     await render(route.Page);
     await waitFor(() => expect(container.querySelectorAll('img')).toHaveLength(2));
     const previousFailure = mockImageErrorCallbacks.get(route.data[0].url)!;
+    const previousLoad = mockImageLoadCallbacks.get(route.data[0].url)!;
     await failImage(0);
     await failImage(1);
     await click(route.refresh);
-    await waitFor(() => expect(route.fetch).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(container.querySelector('img')?.getAttribute('data-reload-key')).toBe('1'),
+    );
+    expect(route.fetch).toHaveBeenCalledTimes(2);
     expect(container.textContent).not.toContain('图片链接可能已过期');
     for (const image of container.querySelectorAll('img')) {
       expect(image.getAttribute('data-reload-key')).toBe('1');
+      expect(image.getAttribute('data-force-refresh')).toBe('true');
     }
     await act(async () => previousFailure());
     expect(container.textContent).not.toContain('图片链接可能已过期');
     await failImage(0);
+    await act(async () => previousLoad());
     expect(container.querySelectorAll('article')[0].textContent).toContain('图片链接可能已过期');
     expect(container.querySelectorAll('article')[1].textContent).not.toContain(
       '图片链接可能已过期',
     );
   });
+});
+
+it('滚回已重新加载成功的图片后只清除该图片的失败提示', async () => {
+  const longPaper = Array.from({ length: 6 }, (_, index) => ({
+    ...papers[0],
+    url: `https://example.invalid/paper-${index + 1}.png`,
+  }));
+  mockGetPaperImages.mockResolvedValue(longPaper);
+  await render(ExamPapers);
+  await waitFor(() => expect(container.querySelectorAll('img')).toHaveLength(3));
+  await failImage(0);
+  await failImage(1);
+  expect(container.querySelectorAll('button')).toHaveLength(2);
+
+  mockWindowStart = 3;
+  await render(ExamPapers);
+  expect(container.querySelector('img')?.getAttribute('src')).toBe(longPaper[3].url);
+  mockWindowStart = 0;
+  await render(ExamPapers);
+  await act(async () => container.querySelector('img')!.dispatchEvent(new Event('load')));
+
+  const cards = container.querySelectorAll('article');
+  expect(cards[0].textContent).not.toContain('图片链接可能已过期');
+  expect(cards[1].textContent).toContain('图片链接可能已过期');
+});
+
+it('同一 URL 更换请求头后忽略旧来源迟到的成功与失败', async () => {
+  await render(AnswerSheets);
+  await waitFor(() => expect(container.querySelectorAll('img')).toHaveLength(2));
+  const url = sheets[0].url;
+  const previousLoad = mockImageLoadCallbacks.get(url)!;
+  const previousFailure = mockImageErrorCallbacks.get(url)!;
+  await failImage(0);
+
+  const headers = { Referer: 'https://example.invalid/next-report' };
+  await act(async () => {
+    client.setQueryData(
+      accountQueryKeys.sheets(mockParams.accountId, 'r1', mockParams.examId, mockParams.subjectId),
+      [{ ...sheets[0], headers }, sheets[1]],
+    );
+  });
+  await waitFor(() =>
+    expect(container.querySelector('img')?.getAttribute('data-headers')).toBe(
+      JSON.stringify(headers),
+    ),
+  );
+  expect(container.querySelectorAll('article')[0].textContent).not.toContain('图片链接可能已过期');
+  await failImage(0);
+  await act(async () => previousLoad());
+  expect(container.querySelectorAll('article')[0].textContent).toContain('图片链接可能已过期');
+  await act(async () => container.querySelector('img')!.dispatchEvent(new Event('load')));
+  await act(async () => previousFailure(archivedSheetMessage));
+  expect(container.querySelectorAll('img')).toHaveLength(2);
+  expect(container.querySelectorAll('article')[0].textContent).not.toContain('图片链接可能已过期');
+});
+
+it('只加载窗口内的扫描件，后续页仍按原页号预览和打开长按菜单', async () => {
+  const longPaper = Array.from({ length: 10 }, (_, index) => ({
+    ...papers[0],
+    url: `https://example.invalid/paper-${index + 1}.png`,
+  }));
+  mockGetPaperImages.mockResolvedValue(longPaper);
+  await render(ExamPapers);
+  await waitFor(() => expect(container.querySelectorAll('img')).toHaveLength(3));
+  expect(mockImageErrorCallbacks.size).toBe(3);
+  await failImage(0);
+  await click('重新获取原卷');
+  await waitFor(() =>
+    expect(container.querySelector('img')?.getAttribute('data-force-refresh')).toBe('true'),
+  );
+  await act(async () => container.querySelector('img')!.dispatchEvent(new Event('load')));
+
+  mockWindowStart = 6;
+  await render(ExamPapers);
+  const page = container.querySelector('[aria-label="查看第 7 页原卷"]')!;
+  expect(page.querySelector('img')?.getAttribute('src')).toBe(longPaper[6].url);
+  await act(async () => page.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  expect(container.querySelector('[data-viewer]')?.getAttribute('data-viewer')).toBe(
+    longPaper[6].url,
+  );
+  await click('关闭预览');
+  await act(async () => page.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })));
+  expect(container.querySelector('[data-actions]')?.getAttribute('data-actions')).toBe(
+    longPaper[6].url,
+  );
+  await click('关闭菜单');
+
+  mockWindowStart = 0;
+  await render(ExamPapers);
+  expect(container.querySelector('img')?.getAttribute('data-reload-key')).toBe('1');
+  expect(container.querySelector('img')?.getAttribute('data-force-refresh')).toBe('false');
+});
+
+it('切换报告时忽略前一份报告正在重新获取的结果', async () => {
+  await render(AnswerSheets);
+  await waitFor(() => expect(container.querySelectorAll('img')).toHaveLength(2));
+  await failImage(0);
+  const response = waitForSheets();
+  mockGetAnswerSheets.mockReturnValueOnce(response.promise);
+  await click('重新获取答题卡');
+  await waitFor(() => expect(mockGetAnswerSheets).toHaveBeenCalledTimes(2));
+
+  mockParams.reportId = 'other-report';
+  mockGetAnswerSheets.mockResolvedValueOnce([
+    { ...sheets[0], url: 'https://example.invalid/other.png' },
+  ]);
+  await render(AnswerSheets);
+  await waitFor(() =>
+    expect(container.querySelector('img')?.getAttribute('src')).toBe(
+      'https://example.invalid/other.png',
+    ),
+  );
+  await act(async () =>
+    response.resolve([{ ...sheets[0], url: 'https://example.invalid/late.png' }]),
+  );
+  expect(container.querySelector('img')?.getAttribute('src')).toBe(
+    'https://example.invalid/other.png',
+  );
+  expect(container.querySelector('img')?.getAttribute('data-reload-key')).toBe('0');
+});
+
+it('重新获取被取消时保留原加载轮次，再点仍能重新获取', async () => {
+  await render(AnswerSheets);
+  await waitFor(() => expect(container.querySelectorAll('img')).toHaveLength(2));
+  await failImage(0);
+  const response = waitForSheets();
+  mockGetAnswerSheets.mockReturnValueOnce(response.promise);
+  await click('重新获取答题卡');
+  await waitFor(() => expect(mockGetAnswerSheets).toHaveBeenCalledTimes(2));
+  await act(async () =>
+    client.cancelQueries({
+      queryKey: accountQueryKeys.sheets(
+        mockParams.accountId,
+        'r1',
+        mockParams.examId,
+        mockParams.subjectId,
+      ),
+    }),
+  );
+  await act(async () => response.resolve(sheets));
+  expect(container.querySelector('img')?.getAttribute('data-reload-key')).toBe('0');
+  expect(container.textContent).toContain('图片链接可能已过期');
+  await click('重新获取答题卡');
+  await waitFor(() =>
+    expect(container.querySelector('img')?.getAttribute('data-reload-key')).toBe('1'),
+  );
+  expect(mockGetAnswerSheets).toHaveBeenCalledTimes(3);
+});
+
+it('恢复申请进行中双击和切换至另一画廊都不会重复提交', async () => {
+  let finish!: () => void;
+  mockRestoreSheetArchive.mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  await render(AnswerSheets);
+  await waitFor(() => expect(container.querySelector('img')).not.toBeNull());
+  await act(async () => mockImageErrorCallbacks.get(sheets[0].url)!(archivedSheetMessage));
+  await waitFor(() => expect(container.textContent).toContain(archivedSheetColdMessage));
+  const restore = [...container.querySelectorAll('button')].find(
+    ({ textContent }) => textContent === '恢复',
+  )!;
+  await act(async () => {
+    restore.click();
+    restore.click();
+  });
+  expect(mockRestoreSheetArchive).toHaveBeenCalledTimes(1);
+
+  await render(ExamPapers);
+  await waitFor(() =>
+    expect(container.querySelector('img')?.getAttribute('src')).toBe(papers[0].url),
+  );
+  await act(async () => mockImageErrorCallbacks.get(papers[0].url)!(archivedSheetMessage));
+  await waitFor(() => expect(container.textContent).toContain('正在提交恢复申请…'));
+  expect(container.querySelectorAll('button')).toHaveLength(0);
+  expect(mockRestoreSheetArchive).toHaveBeenCalledTimes(1);
+
+  await act(async () => finish());
+  await waitFor(() => expect(container.textContent).toContain(archivedSheetRestoringMessage));
 });
 
 it('在两个路由之间切换时，原卷与答题卡缓存互不覆盖', async () => {
@@ -473,4 +719,63 @@ it('在两个路由之间切换时，原卷与答题卡缓存互不覆盖', asyn
   expect(container.querySelector('img')?.getAttribute('src')).toBe(sheets[0].url);
   expect(mockGetAnswerSheets).toHaveBeenCalledTimes(1);
   expect(mockGetPaperImages).toHaveBeenCalledTimes(1);
+});
+
+it('账号查询被移除后，迟到的恢复结果不会重建旧缓存', async () => {
+  let finish!: () => void;
+  mockRestoreSheetArchive.mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const key = accountQueryKeys.sheetArchive(
+    mockParams.accountId,
+    'r1',
+    mockParams.examId,
+    mockParams.subjectId!,
+  );
+  await render(AnswerSheets);
+  await waitFor(() => expect(container.querySelector('img')).not.toBeNull());
+  await act(async () => mockImageErrorCallbacks.get(sheets[0].url)!(archivedSheetMessage));
+  await waitFor(() => expect(container.textContent).toContain(archivedSheetColdMessage));
+  await click('恢复');
+  await act(async () => root.render(null));
+  client.removeQueries({ queryKey: key });
+  await act(async () => finish());
+  await waitFor(() => expect(client.isMutating({ mutationKey: key })).toBe(0));
+  expect(client.getQueryState(key)).toBeUndefined();
+});
+
+it('提交成功时取消尚未完成的旧状态查询，避免它覆盖恢复中提示', async () => {
+  let finishRestore!: () => void;
+  let finishState!: (state: SheetArchiveState) => void;
+  mockRestoreSheetArchive.mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      finishRestore = resolve;
+    }),
+  );
+  const key = accountQueryKeys.sheetArchive(
+    mockParams.accountId,
+    'r1',
+    mockParams.examId,
+    mockParams.subjectId!,
+  );
+  await render(AnswerSheets);
+  await waitFor(() => expect(container.querySelector('img')).not.toBeNull());
+  await act(async () => mockImageErrorCallbacks.get(sheets[0].url)!(archivedSheetMessage));
+  await waitFor(() => expect(container.textContent).toContain(archivedSheetColdMessage));
+  await click('恢复');
+  mockGetSheetArchiveState.mockReturnValueOnce(
+    new Promise<SheetArchiveState>((resolve) => {
+      finishState = resolve;
+    }),
+  );
+  await act(async () => {
+    void client.refetchQueries({ queryKey: key, exact: true });
+  });
+  await waitFor(() => expect(mockGetSheetArchiveState).toHaveBeenCalledTimes(2));
+  await act(async () => finishRestore());
+  await waitFor(() => expect(container.textContent).toContain(archivedSheetRestoringMessage));
+  await act(async () => finishState({ tier: 'cold', restoring: false }));
+  expect(client.getQueryData(key)).toEqual({ tier: 'cold', restoring: true });
 });

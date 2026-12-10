@@ -107,6 +107,8 @@ export interface ExamResult {
   ranking?: Ranking;
   rankings?: Ranking[];
   publishedAt?: string;
+  /** ID of the report whose scores this result contains. */
+  resolvedReportId?: string;
   reports?: ExamReport[];
   reportSections?: ReportSection[];
 }
@@ -124,6 +126,10 @@ export interface AnswerSheet {
   url: string;
   watermarked: boolean;
   headers?: Record<string, string>;
+  /** 下载到本地后预览，避免原生图片组件自动附带平台 Cookie。 */
+  downloadWithoutCredentials?: boolean;
+  /** 只有已确认可公开分享的图片地址才允许复制。 */
+  shareableUrl?: boolean;
   region?: ImageRegion;
 }
 /**

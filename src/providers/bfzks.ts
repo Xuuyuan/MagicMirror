@@ -1,7 +1,7 @@
 import { createRuiyaProvider } from './ruiya';
 
 /** 百分智与睿芽共用官方报告查询协议，但会话和 Provider 身份保持独立。 */
-export const bfzksProvider = createRuiyaProvider(undefined, {
+const provider = createRuiyaProvider(undefined, {
   host: 'https://www.bfzks.com',
   providerId: 'bfzks',
   platformLabel: '百分智',
@@ -13,3 +13,8 @@ export const bfzksProvider = createRuiyaProvider(undefined, {
   extendedReports: true,
   abilityScoreAction: 'getByAbilityScore',
 });
+
+export const bfzksProvider = {
+  ...provider,
+  metadata: { ...provider.metadata, usesSharedCookieSession: true },
+};

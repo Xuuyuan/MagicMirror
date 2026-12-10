@@ -1,3 +1,4 @@
+import type { TextStyle } from 'react-native';
 import type { MD3Theme } from 'react-native-paper';
 import { presetPalettes, type PaletteScheme } from './theme-presets.generated';
 
@@ -72,9 +73,9 @@ function approximateScheme(seed: string, dark: boolean): PaletteScheme {
       onTertiary: '#ffffff',
       tertiaryContainer: shift(seed, 60, 0.3, 0.94),
       onTertiaryContainer: shift(seed, 60, 0.4, 0.18),
-      background: shift(seed, 0, 0.06, 0.99),
+      background: shift(seed, 0, 0.06, 0.96),
       onBackground: shift(seed, 0, 0.1, 0.12),
-      surface: shift(seed, 0, 0.06, 0.99),
+      surface: shift(seed, 0, 0.02, 1),
       onSurface: shift(seed, 0, 0.1, 0.12),
       surfaceVariant: shift(seed, 0, 0.14, 0.92),
       onSurfaceVariant: shift(seed, 0, 0.1, 0.3),
@@ -83,6 +84,14 @@ function approximateScheme(seed: string, dark: boolean): PaletteScheme {
       inverseSurface: shift(seed, 0, 0.08, 0.2),
       inverseOnSurface: shift(seed, 0, 0.06, 0.95),
       inversePrimary: shift(seed, 0, 1, 0.82),
+      elevation: {
+        level0: 'transparent',
+        level1: shift(seed, 0, 0.06, 0.95),
+        level2: shift(seed, 0, 0.07, 0.93),
+        level3: shift(seed, 0, 0.08, 0.91),
+        level4: shift(seed, 0, 0.08, 0.9),
+        level5: shift(seed, 0, 0.09, 0.88),
+      },
     };
   }
   return {
@@ -98,9 +107,9 @@ function approximateScheme(seed: string, dark: boolean): PaletteScheme {
     onTertiary: shift(seed, 60, 0.6, 0.16),
     tertiaryContainer: shift(seed, 60, 0.4, 0.3),
     onTertiaryContainer: shift(seed, 60, 0.3, 0.9),
-    background: shift(seed, 0, 0.08, 0.11),
+    background: shift(seed, 0, 0.1, 0.08),
     onBackground: shift(seed, 0, 0.06, 0.9),
-    surface: shift(seed, 0, 0.08, 0.11),
+    surface: shift(seed, 0, 0.08, 0.13),
     onSurface: shift(seed, 0, 0.06, 0.9),
     surfaceVariant: shift(seed, 0, 0.14, 0.28),
     onSurfaceVariant: shift(seed, 0, 0.06, 0.82),
@@ -109,6 +118,14 @@ function approximateScheme(seed: string, dark: boolean): PaletteScheme {
     inverseSurface: shift(seed, 0, 0.06, 0.92),
     inverseOnSurface: shift(seed, 0, 0.08, 0.12),
     inversePrimary: shift(seed, 0, 1, 0.72),
+    elevation: {
+      level0: 'transparent',
+      level1: shift(seed, 0, 0.08, 0.16),
+      level2: shift(seed, 0, 0.08, 0.18),
+      level3: shift(seed, 0, 0.08, 0.2),
+      level4: shift(seed, 0, 0.08, 0.22),
+      level5: shift(seed, 0, 0.08, 0.24),
+    },
   };
 }
 
@@ -121,4 +138,75 @@ export function schemeColors(seedColor: string, dark: boolean): Partial<MD3Theme
   const preset = presetPalettes[normalized];
   const colors = preset ? preset[dark ? 'dark' : 'light'] : approximateScheme(normalized, dark);
   return colors;
+}
+
+export const radius = { sm: 10, md: 14, lg: 18, xl: 22, pill: 999 } as const;
+
+export const spacing = { xs: 4, sm: 8, md: 12, lg: 16, xl: 20 } as const;
+
+export const tabularNumStyle: TextStyle = { fontVariant: ['tabular-nums'] };
+
+export interface BentoTokens {
+  dark: boolean;
+  canvas: string;
+  card: string;
+  cardBorder: string;
+  subtleSurface: string;
+  surfaceHigh: string;
+  text: string;
+  textMuted: string;
+  accent: string;
+  onAccent: string;
+  accentContainer: string;
+  onAccentContainer: string;
+  secondaryContainer: string;
+  onSecondaryContainer: string;
+  tertiaryContainer: string;
+  onTertiaryContainer: string;
+  good: string;
+  goodBg: string;
+  warn: string;
+  warnBg: string;
+  bad: string;
+  badBg: string;
+}
+
+/** 从 Paper MD3Theme 安全派生极简 Bento 设计令牌；精简 mock theme 时自动兜底。 */
+export function bentoTokens(theme: MD3Theme): BentoTokens {
+  const dark = Boolean(theme.dark);
+  const colors = theme.colors;
+  const elevation = colors?.elevation;
+  return {
+    dark,
+    canvas: colors?.background ?? (dark ? '#111318' : '#F6F7FA'),
+    card: colors?.surface ?? (dark ? '#1B1D23' : '#FFFFFF'),
+    cardBorder: dark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.08)',
+    subtleSurface: elevation?.level1 ?? colors?.surfaceVariant ?? (dark ? '#23262E' : '#F0F2F8'),
+    surfaceHigh: elevation?.level2 ?? colors?.surfaceVariant ?? (dark ? '#2C303A' : '#E6E9F2'),
+    text: colors?.onSurface ?? (dark ? '#E4E2E6' : '#1B1B1F'),
+    textMuted: colors?.onSurfaceVariant ?? (dark ? '#C5C6D0' : '#45464F'),
+    accent: colors?.primary ?? (dark ? '#B2C5FF' : '#0856CF'),
+    onAccent: colors?.onPrimary ?? (dark ? '#002B72' : '#FFFFFF'),
+    accentContainer: colors?.primaryContainer ?? (dark ? '#0040A1' : '#DAE2FF'),
+    onAccentContainer: colors?.onPrimaryContainer ?? (dark ? '#DAE2FF' : '#001847'),
+    secondaryContainer: colors?.secondaryContainer ?? (dark ? '#404659' : '#DCE2F9'),
+    onSecondaryContainer: colors?.onSecondaryContainer ?? (dark ? '#DCE2F9' : '#151B2C'),
+    tertiaryContainer: colors?.tertiaryContainer ?? (dark ? '#5A3D59' : '#FED7F9'),
+    onTertiaryContainer: colors?.onTertiaryContainer ?? (dark ? '#FED7F9' : '#2B122B'),
+    good: dark ? '#81C784' : '#2E7D32',
+    goodBg: dark ? 'rgba(129, 199, 132, 0.16)' : 'rgba(46, 125, 50, 0.11)',
+    warn: dark ? '#FFD54F' : '#B26A00',
+    warnBg: dark ? 'rgba(255, 213, 79, 0.16)' : 'rgba(249, 171, 0, 0.14)',
+    bad: dark ? '#FF8A80' : '#C62828',
+    badBg: dark ? 'rgba(255, 138, 128, 0.16)' : 'rgba(198, 40, 40, 0.11)',
+  };
+}
+
+/** 根据得分率 [0, 1] 返回语义前景色与背景色；非有限数回退主题主色。 */
+export function scoreRateColors(ratio: number, tokens: BentoTokens): { fg: string; bg: string } {
+  if (!Number.isFinite(ratio)) return { fg: tokens.accent, bg: tokens.accentContainer };
+  if (ratio >= 0.85) return { fg: tokens.good, bg: tokens.goodBg };
+  if (ratio >= 0.7) return { fg: tokens.accent, bg: tokens.accentContainer };
+  if (ratio >= 0.6) return { fg: tokens.warn, bg: tokens.warnBg };
+  return { fg: tokens.bad, bg: tokens.badBg };
 }

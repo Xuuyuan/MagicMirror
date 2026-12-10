@@ -1,7 +1,8 @@
-import { useState } from 'react';
-import { View } from 'react-native';
+import { useMemo, useState } from 'react';
+import { Pressable, View } from 'react-native';
 import { Button, IconButton, Text, useTheme } from 'react-native-paper';
 import type { DistributionGroup } from './domain/models';
+import { bentoTokens, tabularNumStyle } from './theme';
 
 const previewCount = 10;
 
@@ -20,29 +21,36 @@ function Group({ group }: { group: DistributionGroup }) {
   const [expanded, setExpanded] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const theme = useTheme();
+  const tokens = bentoTokens(theme);
   // 隐藏区间后无行可显示的题目整题略过，题数与「显示全部」都以剩余题目为准。
-  const available =
-    group.layout === 'bars'
-      ? group.questions
-          .map((question) => ({ ...question, bins: scoreRangeRows(question.bins) }))
-          .filter((question) => question.bins.length)
-      : group.questions;
+  const available = useMemo(
+    () =>
+      group.layout === 'bars'
+        ? group.questions
+            .map((question) => ({ ...question, bins: scoreRangeRows(question.bins) }))
+            .filter((question) => question.bins.length)
+        : group.questions,
+    [group.layout, group.questions],
+  );
   const questions = showAll ? available : available.slice(0, previewCount);
+  const toggle = () => {
+    setExpanded((value) => !value);
+    setShowAll(false);
+  };
   return (
     <View style={{ gap: 8 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-        <Text variant="titleSmall">
-          {group.title}
-          {group.unitLabel === '' ? '' : ` · ${available.length}${group.unitLabel ?? '题'}`}
-        </Text>
+        <Pressable onPress={toggle} style={{ flex: 1 }}>
+          <Text variant="titleSmall" style={{ fontWeight: '600' }}>
+            {group.title}
+            {group.unitLabel === '' ? '' : ` · ${available.length}${group.unitLabel ?? '题'}`}
+          </Text>
+        </Pressable>
         <IconButton
           style={{ margin: 0 }}
           icon={expanded ? 'chevron-up' : 'chevron-down'}
           accessibilityLabel={`${expanded ? '收起' : '展开'}${group.title}`}
-          onPress={() => {
-            setExpanded((value) => !value);
-            setShowAll(false);
-          }}
+          onPress={toggle}
         />
       </View>
       {expanded && (
@@ -100,7 +108,7 @@ function Group({ group }: { group: DistributionGroup }) {
                           flex: 1,
                           height: 8,
                           borderRadius: 4,
-                          backgroundColor: theme.colors.surfaceVariant,
+                          backgroundColor: tokens.subtleSurface,
                         }}
                       >
                         {bin.percent !== undefined && (
@@ -118,7 +126,10 @@ function Group({ group }: { group: DistributionGroup }) {
                       </View>
                       <Text
                         variant="bodySmall"
-                        style={{ width: 64, textAlign: 'right', color: theme.colors.onSurface }}
+                        style={[
+                          tabularNumStyle,
+                          { width: 64, textAlign: 'right', color: theme.colors.onSurface },
+                        ]}
                         numberOfLines={1}
                         adjustsFontSizeToFit
                       >

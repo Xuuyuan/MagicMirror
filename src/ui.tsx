@@ -6,30 +6,30 @@ import {
   StyleSheet,
   ToastAndroid,
   View,
+  type StyleProp,
   type ViewProps,
+  type ViewStyle,
 } from 'react-native';
-import {
-  ActivityIndicator,
-  Appbar,
-  Button,
-  Card as PaperCard,
-  Text,
-  useTheme,
-} from 'react-native-paper';
+import { ActivityIndicator, Appbar, Button, Text, useTheme } from 'react-native-paper';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { router } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ProviderError } from '@/src/domain/models';
 import { isLoginRequiredError } from '@/src/services/errors';
+import { bentoTokens, radius } from '@/src/theme';
 import { DiagnosticButton } from './diagnostic-button';
 import { OfficialLoginButton } from './official-login-button';
 import { useAppStore } from './state/app';
-export function Screen({ children, ...props }: ViewProps) {
+export function Screen({
+  children,
+  noBottomInset = false,
+  ...props
+}: ViewProps & { noBottomInset?: boolean }) {
   const theme = useTheme();
   const debugMode = useAppStore((state) => state.debugMode);
   return (
     <SafeAreaView
-      edges={['left', 'right', 'bottom']}
+      edges={noBottomInset ? ['left', 'right'] : ['left', 'right', 'bottom']}
       style={{ flex: 1, backgroundColor: theme.colors.background }}
     >
       <View style={{ flex: 1 }} {...props}>
@@ -73,7 +73,7 @@ export function Header({
         accessibilityRole="header"
         numberOfLines={1}
         adjustsFontSizeToFit
-        style={{ lineHeight: 24, includeFontPadding: false }}
+        style={{ lineHeight: 24, includeFontPadding: false, fontWeight: '700' }}
       >
         {title}
       </Text>
@@ -104,7 +104,9 @@ export function Header({
       {title}
     </Text>
   ) : (
-    <Text variant="titleLarge">{title}</Text>
+    <Text variant="titleLarge" style={{ fontWeight: '700' }}>
+      {title}
+    </Text>
   );
   const titleNode = onTitlePress ? (
     <Pressable accessibilityRole="button" accessibilityLabel={title} onPress={onTitlePress}>
@@ -113,10 +115,10 @@ export function Header({
   ) : fitTitle || subtitle ? (
     titleText
   ) : (
-    title
+    titleText
   );
   return (
-    <Appbar.Header>
+    <Appbar.Header style={{ backgroundColor: theme.colors.background }}>
       {back ? <Appbar.BackAction onPress={backOrHome} /> : leading}
       <Appbar.Content title={titleNode} />
       {trailing}
@@ -126,19 +128,29 @@ export function Header({
 export function Body({ children }: { children: React.ReactNode }) {
   return <ScrollView contentContainerStyle={styles.body}>{children}</ScrollView>;
 }
-/** 统一的小角标（考试性质、等第等），主题色容器。 */
-export function Badge({ label }: { label: string }) {
-  const theme = useTheme();
+export type BadgeTone = 'default' | 'primary' | 'good' | 'warn' | 'bad';
+
+/** 统一的小角标（考试性质、等第等），圆润胶囊微标。 */
+export function Badge({ label, tone = 'default' }: { label: string; tone?: BadgeTone }) {
+  const tokens = bentoTokens(useTheme());
+  const palette: Record<BadgeTone, { bg: string; fg: string }> = {
+    default: { bg: tokens.secondaryContainer, fg: tokens.onSecondaryContainer },
+    primary: { bg: tokens.accentContainer, fg: tokens.onAccentContainer },
+    good: { bg: tokens.goodBg, fg: tokens.good },
+    warn: { bg: tokens.warnBg, fg: tokens.warn },
+    bad: { bg: tokens.badBg, fg: tokens.bad },
+  };
+  const { bg, fg } = palette[tone];
   return (
     <View
       style={{
-        borderRadius: 4,
-        paddingHorizontal: 6,
-        paddingVertical: 1,
-        backgroundColor: theme.colors.secondaryContainer,
+        borderRadius: radius.pill,
+        paddingHorizontal: 8,
+        paddingVertical: 2,
+        backgroundColor: bg,
       }}
     >
-      <Text style={{ fontSize: 11, color: theme.colors.onSecondaryContainer }}>{label}</Text>
+      <Text style={{ fontSize: 11, fontWeight: '600', color: fg }}>{label}</Text>
     </View>
   );
 }
@@ -210,15 +222,26 @@ export function Card({
   compact = false,
 }: {
   children: React.ReactNode;
-  style?: object;
+  style?: StyleProp<ViewStyle>;
   compact?: boolean;
 }) {
+  const tokens = bentoTokens(useTheme());
   return (
-    <PaperCard mode="contained" style={style}>
-      <PaperCard.Content style={compact ? { paddingVertical: 0 } : { paddingVertical: 10, gap: 8 }}>
-        {children}
-      </PaperCard.Content>
-    </PaperCard>
+    <View
+      style={[
+        {
+          backgroundColor: tokens.card,
+          borderRadius: radius.lg,
+          borderWidth: 1,
+          borderColor: tokens.cardBorder,
+          paddingHorizontal: 16,
+          ...(compact ? { paddingVertical: 0 } : { paddingVertical: 14, gap: 10 }),
+        },
+        style,
+      ]}
+    >
+      {children}
+    </View>
   );
 }
 export function ErrorCard({
@@ -230,24 +253,29 @@ export function ErrorCard({
   retry?: () => void;
   accountId?: string;
 }) {
-  const theme = useTheme();
+  const tokens = bentoTokens(useTheme());
   const loginRequired = isLoginRequiredError(error);
   const restricted = error instanceof ProviderError && error.code === 'RESTRICTED';
   return (
     <Card>
-      <Text style={{ color: theme.colors.error }}>
-        {error instanceof ProviderError ? error.message : '加载失败，请检查网络或稍后重试'}
-      </Text>
-      {retry && <Button onPress={retry}>重试</Button>}
-      {loginRequired && accountId && (
-        <OfficialLoginButton key={accountId} accountId={accountId} fallbackToEdit />
-      )}
-      {restricted && accountId && <OfficialLoginButton accountId={accountId} />}
+      <View style={{ flexDirection: 'row', gap: 10 }}>
+        <View style={{ width: 4, borderRadius: radius.pill, backgroundColor: tokens.bad }} />
+        <View style={{ flex: 1, gap: 8 }}>
+          <Text style={{ color: tokens.bad }}>
+            {error instanceof ProviderError ? error.message : '加载失败，请检查网络或稍后重试'}
+          </Text>
+          {retry && <Button onPress={retry}>重试</Button>}
+          {loginRequired && accountId && (
+            <OfficialLoginButton key={accountId} accountId={accountId} fallbackToEdit />
+          )}
+          {restricted && accountId && <OfficialLoginButton accountId={accountId} />}
+        </View>
+      </View>
     </Card>
   );
 }
 const styles = StyleSheet.create({
-  fittedTitle: { height: 48, lineHeight: 24, textAlignVertical: 'center' },
+  fittedTitle: { height: 48, lineHeight: 24, textAlignVertical: 'center', fontWeight: '700' },
   body: { padding: 16, gap: 12, paddingBottom: 24 },
   debugBar: { alignItems: 'flex-end', paddingHorizontal: 12, paddingBottom: 4 },
 });

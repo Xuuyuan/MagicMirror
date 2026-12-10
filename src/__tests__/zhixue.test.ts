@@ -308,7 +308,20 @@ it('uses mixed official modules for v25 results, blocks closed analysis and pres
         },
       };
   });
+  const originalTransport = transport.getMockImplementation()!;
+  let inFlight = 0;
+  let peak = 0;
+  transport.mockImplementation(async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith('/getSubjectBalance') || path.endsWith('/getLevelTrend')) {
+      peak = Math.max(peak, ++inFlight);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      inFlight--;
+    }
+    return originalTransport(input, init);
+  });
   const result = await provider.getExamResult(session, encoded);
+  expect(peak).toBe(2);
   expect(result.grade).toBe('2B/1C');
   expect(result.notice).toBeUndefined();
   expect(result.reportSections?.map((s) => s.id)).toEqual([
@@ -506,6 +519,103 @@ const multiRegionFixture = {
     },
   }),
 };
+it('uses only main report metadata for cold v25 sheets and parses whole scans independently', async () => {
+  const encoded = await examId();
+  let sheetDatas = multiRegionFixture.sheetDatas;
+  let sheetImages = JSON.parse(multiRegionFixture.sheetImages) as string[];
+  let switchStudentAfterMain = false;
+  let switched = false;
+  const { provider, transport } = setup((url) => {
+    if (url.pathname.endsWith('/getUserInfo') && switched)
+      return { errorCode: 0, result: { ...user, curChildId: 'other-student' } };
+    if (url.pathname.endsWith('/getModules')) {
+      const codes =
+        url.searchParams.get('tag') === 'ZXB_REPORT_PAPER_V25'
+          ? ['completeReportMain_v2025', 'paperCheckSheet_v2025']
+          : ['completeReportMain_v2025', 'examLevelTrend_v2025', 'examSubjectBalance_v2025'];
+      return { errorCode: 0, result: codes.map((code) => ({ code })) };
+    }
+    if (url.pathname.endsWith('/queryModuleIndicatorPermission'))
+      return {
+        errorCode: 0,
+        result: {
+          showScoreFlag: true,
+          showLevelFlag: true,
+          showScoreRateTrendFlag: true,
+          myScoringRate: true,
+        },
+      };
+    if (url.pathname.endsWith('/getReportMain')) {
+      switched = switchStudentAfterMain;
+      return {
+        errorCode: 0,
+        result: {
+          paperList: ['paper', 'other-1', 'other-2'].map((paperId) => ({
+            paperId,
+            subjectName: '虚构化学',
+            setLevel: true,
+            showDownloadOriginalPaper: true,
+            showKnowledge: false,
+          })),
+          totalScore: { tScore: 30, setLevel: true },
+        },
+      };
+    }
+    if (url.pathname.endsWith('/getCheckSheet'))
+      return {
+        errorCode: 0,
+        result: {
+          ...multiRegionFixture,
+          sheetDatas,
+          sheetImages,
+          showSingleCorrectTag: true,
+        },
+      };
+  });
+  const paths = () =>
+    transport.mock.calls.map(([url]) => new URL(String(url)).pathname.split('/').pop());
+  const expectedPaths = [
+    'getUserInfo',
+    'getHostByBusinessId',
+    'getModules',
+    'queryModuleIndicatorPermission',
+    'getReportMain',
+    'getUserInfo',
+    'queryModuleIndicatorPermission',
+    'getModules',
+    'getCheckSheet',
+    'getUserInfo',
+  ];
+  const firstImages = await provider.getAnswerSheets!(session, encoded, 'paper');
+  expect(firstImages.map(({ url }) => url)).toEqual(sheetImages);
+  expect(paths()).toEqual(expectedPaths);
+
+  transport.mockClear();
+  await expect(
+    provider.getQuestionAnswerSheets!(session, encoded, 'paper', '1'),
+  ).resolves.toHaveLength(3);
+  expect(paths()).toEqual(expectedPaths);
+
+  sheetDatas = '{broken';
+  await expect(provider.getAnswerSheets!(session, encoded, 'paper')).resolves.toEqual(firstImages);
+  await expect(
+    provider.getQuestionAnswerSheets!(session, encoded, 'paper', '1'),
+  ).rejects.toMatchObject({
+    code: 'UNKNOWN',
+  });
+  sheetImages = ['file:///fictional'];
+  await expect(provider.getAnswerSheets!(session, encoded, 'paper')).rejects.toMatchObject({
+    code: 'RESTRICTED',
+  });
+
+  transport.mockClear();
+  switchStudentAfterMain = true;
+  await expect(provider.getAnswerSheets!(session, encoded, 'paper')).rejects.toMatchObject({
+    code: 'RESTRICTED',
+  });
+  expect(paths()).toEqual(expectedPaths.slice(0, 6));
+});
+
 it('loads every essay region through the web session and uses cached subject membership', async () => {
   const { provider, transport, encoded, cached } = await sheetSetup((url) =>
     url.pathname.endsWith('/checksheet/')
@@ -635,7 +745,13 @@ it('loads historical question scores and all answer-sheet pages through the offi
     questionScores: true,
     answerSheets: true,
   });
+  const initial = transport.mock.calls.length;
   const detail = await provider.getSubjectDetail!(session, encoded, 'paper', cached);
+  const requests = transport.mock.calls.slice(initial).map(([input]) => new URL(String(input)));
+  expect(requests.filter((url) => url.pathname.endsWith('/getHostByBusinessId'))).toHaveLength(1);
+  expect(requests.find((url) => url.pathname.endsWith('/getLevelTrend'))?.origin).toBe(
+    'https://ali-bg.zhixue.com',
+  );
   expect(detail).toMatchObject({
     subject: '虚构化学',
     score: 80,
@@ -698,21 +814,18 @@ it('loads objective correct answers from the actual zxbReport endpoint and parse
   });
   expect(init).toMatchObject({ credentials: 'omit', redirect: 'error' });
   expect(new Headers(init?.headers).get('XToken')).toBe(token);
-  const diagnostic = diagnosticSnapshot().find((event) => event.request?.url === String(input));
+  const diagnostic = diagnosticSnapshot().find(
+    (event) => event.endpoint === 'zhixue/paper-analysis',
+  );
   expect(diagnostic).toMatchObject({
-    request: { url: String(input), method: 'GET', headers: { xtoken: token, token } },
-    response: {
-      status: 200,
-      headers: { 'set-cookie': 'fictional-session=fictional-cookie; HttpOnly' },
-    },
+    method: 'GET',
+    status: 200,
+    request: { url: String(input), headers: { xtoken: token, token } },
+    response: { headers: { 'set-cookie': 'fictional-session=fictional-cookie; HttpOnly' } },
   });
-  expect(JSON.parse(diagnostic!.response!.body!)).toMatchObject({
-    errorCode: 0,
-    result: expect.any(String),
-  });
-  expect(JSON.parse(JSON.parse(diagnostic!.response!.body!).result)).toMatchObject({
-    typeTopicAnalysis: expect.any(Array),
-  });
+  const body = JSON.parse(diagnostic!.response!.body!);
+  expect(body).toMatchObject({ errorCode: 0, result: expect.any(String) });
+  expect(JSON.parse(body.result)).toMatchObject({ typeTopicAnalysis: expect.any(Array) });
 });
 it('preserves scores and my answers if the correct-answer resource is unavailable', async () => {
   const { provider, encoded, cached } = await sheetSetup((url) => {
@@ -752,9 +865,13 @@ it('never hides expiry or a changed student during the separate correct-answer r
 });
 it('resolves subject membership without cache and ignores a cache for another exam', async () => {
   const { provider, encoded, cached, transport } = await sheetSetup();
+  const routingRequests = () =>
+    transport.mock.calls.filter(([url]) => String(url).includes('/getHostByBusinessId')).length;
+  const initial = routingRequests();
   await expect(provider.getSubjectDetail!(session, encoded, 'paper')).resolves.toMatchObject({
     subjectId: 'paper',
   });
+  expect(routingRequests()).toBe(initial + 1);
   await expect(
     provider.getAnswerSheets!(session, encoded, 'paper', {
       ...cached,
@@ -762,6 +879,7 @@ it('resolves subject membership without cache and ignores a cache for another ex
       subjects: [],
     }),
   ).resolves.toHaveLength(2);
+  expect(routingRequests()).toBe(initial + 2);
   expect(
     transport.mock.calls.filter(([url]) => String(url).includes('/getReportMain')),
   ).toHaveLength(3);
@@ -1023,7 +1141,7 @@ it('distinguishes empty lists, expiry, content absence and schema errors', async
     setup(() => ({ unexpected: true })).provider.getProfile(session),
   ).rejects.toMatchObject({ code: 'UNKNOWN' });
 });
-it('limits official time calibration to one retry and records both complete responses in debug mode', async () => {
+it('limits official time calibration to one retry and records the two safe business error codes', async () => {
   setDiagnosticDebugMode(true);
   const { provider, transport } = setup(() => ({
     errorCode: 9801,
@@ -1031,11 +1149,16 @@ it('limits official time calibration to one retry and records both complete resp
   }));
   await expect(provider.getProfile(session)).rejects.toThrow('时间校准失败');
   expect(transport).toHaveBeenCalledTimes(2);
-  expect(diagnosticSnapshot()).toHaveLength(2);
-  for (const event of diagnosticSnapshot()) {
-    expect(event.request?.headers).toMatchObject({ xtoken: token, token });
-    expect(JSON.parse(event.response!.body!)).toMatchObject({ errorCode: 9801 });
+  const diagnostics = diagnosticSnapshot();
+  const responses = diagnostics.filter((event) => event.outcome === 'response');
+  expect(responses).toHaveLength(2);
+  for (const response of responses) {
+    expect(response.request?.headers).toMatchObject({ xtoken: token, token });
+    expect(JSON.parse(response.response!.body!)).toMatchObject({ errorCode: 9801 });
   }
+  expect(
+    diagnostics.filter((event) => event.outcome === 'business-error').map((event) => event.code),
+  ).toEqual([9801, 9801]);
 });
 it('automatically opens the report after reading the parent student, then emits only its explicit payload', () => {
   const local = new Map([['xToken', token]]);
@@ -1211,6 +1334,7 @@ it('reports the archive tier and submits restore as a form-encoded POST', async 
       };
     if (url.pathname.endsWith('/restoreArchiveImages')) return { errorCode: 0, result: null };
   });
+  transport.mockClear();
   await expect(provider.getSheetArchiveState!(session, encoded, 'paper')).resolves.toEqual({
     tier: 'cold',
     restoring: false,
@@ -1245,6 +1369,21 @@ it('reports the archive tier and submits restore as a form-encoded POST', async 
   expect(headers.get('sucUserToken')).toBe(token);
   expect(init?.body).toBe(
     new URLSearchParams({ source: 'EXAM', topicSetId: 'paper', token }).toString(),
+  );
+  const paths = transport.mock.calls.map(([input]) => new URL(String(input)).pathname);
+  expect(paths.some((path) => path.endsWith('/getReportMain'))).toBe(true);
+  expect(
+    paths.filter((path) => /rulesAndCopywriter|LevelTrend|SubjectDiagnosis/.test(path)),
+  ).toEqual([]);
+  transport.mockClear();
+  await expect(
+    provider.getSheetArchiveState!(session, encoded, 'other-paper'),
+  ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  await expect(
+    provider.restoreSheetArchive!(session, encoded, 'other-paper'),
+  ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  expect(transport.mock.calls.some(([input]) => String(input).includes('/fileCommon/'))).toBe(
+    false,
   );
 });
 it.each([

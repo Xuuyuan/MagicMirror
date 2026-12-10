@@ -809,9 +809,13 @@ describe('助学帮答题卡和逐题明细（虚构数据，无网络）', () =
       ok(exam),
       ok(scores),
     ]);
-    await expect(provider.getSubjectDetail!(session, '1001', 'SUB1', result)).rejects.toMatchObject(
-      { code: 'RESTRICTED' },
-    );
+    await expect(
+      provider.getSubjectDetail!(session, '1001', 'SUB1', result),
+    ).resolves.toMatchObject({
+      score: 120,
+      questions: undefined,
+      questionNotice: expect.stringContaining('暂未开放'),
+    });
     await expect(provider.getExamResult(session, '1001')).resolves.toMatchObject({
       totalScore: 210,
     });

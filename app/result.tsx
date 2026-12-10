@@ -1,17 +1,20 @@
 import { useQuery } from '@tanstack/react-query';
-import { useLocalSearchParams, router } from 'expo-router';
-import { Button, IconButton, List, Menu, Text, useTheme } from 'react-native-paper';
-import { Pressable, View } from 'react-native';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import type { DefeatRate, Ranking, SubjectScore, SubjectStatistic } from '@/src/domain/models';
-import { examResultQueryOptions } from '@/src/services/queries';
-import { examDisplayName } from '@/src/services/exam-display';
-import { formatRankText, formatRanking } from '@/src/services/ranking';
+import { Pressable, View } from 'react-native';
+import { Button, List, Menu, Text } from 'react-native-paper';
 import { useAccounts } from '@/src/accounts-context';
-import { Screen, Header, Body, Card, ErrorCard, LoadingState, Badge } from '@/src/ui';
-import { ReportSections } from '@/src/report-sections';
+import { CollapsibleCard, ScoreRing, StatusBanner, useBentoTheme } from '@/src/bento';
+import type { DefeatRate, Ranking, SubjectScore, SubjectStatistic } from '@/src/domain/models';
 import { GradeBadge } from '@/src/grade-badge';
+import { ReportSections } from '@/src/report-sections';
+import { examDisplayName } from '@/src/services/exam-display';
+import { examResultQueryOptions } from '@/src/services/queries';
+import { formatRankText, formatRanking } from '@/src/services/ranking';
 import { useAppStore } from '@/src/state/app';
+import { radius, scoreRateColors, spacing, tabularNumStyle } from '@/src/theme';
+import { Badge, Body, Card, ErrorCard, Header, LoadingState, Screen } from '@/src/ui';
+
 function RankingGrid({
   title,
   rankings,
@@ -21,10 +24,14 @@ function RankingGrid({
   rankings: Ranking[];
   defeatRates?: DefeatRate[];
 }) {
-  const theme = useTheme();
+  const tokens = useBentoTheme();
   return (
     <View style={{ gap: 8 }}>
-      {title !== undefined && title !== '' && <Text variant="titleMedium">{title}</Text>}
+      {title !== undefined && title !== '' && (
+        <Text variant="titleMedium" style={{ fontWeight: '600' }}>
+          {title}
+        </Text>
+      )}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
         {rankings.map((item) => {
           const rate = defeatRates?.find((value) => value.scope === item.scope)?.value;
@@ -36,12 +43,12 @@ function RankingGrid({
                 flexBasis: '30%',
                 minWidth: 92,
                 minHeight: 72,
-                borderRadius: 8,
-                padding: 8,
-                backgroundColor: theme.colors.surface,
+                borderRadius: radius.md,
+                padding: 10,
+                backgroundColor: tokens.subtleSurface,
               }}
             >
-              <Text variant="labelMedium">
+              <Text variant="labelMedium" style={{ color: tokens.textMuted }}>
                 {item.scope === 'class' ? '班级' : item.scope === 'grade' ? '学校' : '联考'}
                 {item.estimate ? '（预估）' : ''}
               </Text>
@@ -57,13 +64,21 @@ function RankingGrid({
                   variant="headlineSmall"
                   numberOfLines={1}
                   adjustsFontSizeToFit
-                  style={{ flexShrink: 1 }}
+                  style={[tabularNumStyle, { fontWeight: '700', flexShrink: 1 }]}
                 >
                   {formatRanking(item)}
                 </Text>
-                {item.total !== undefined && <Text variant="bodySmall">{`/ ${item.total}`}</Text>}
+                {item.total !== undefined && (
+                  <Text variant="bodySmall" style={[tabularNumStyle, { color: tokens.textMuted }]}>
+                    {`/ ${item.total}`}
+                  </Text>
+                )}
               </View>
-              {rate !== undefined && <Text variant="bodySmall">击败率 {rate}%</Text>}
+              {rate !== undefined && (
+                <Text variant="bodySmall" style={[tabularNumStyle, { color: tokens.accent }]}>
+                  击败率 {rate}%
+                </Text>
+              )}
             </View>
           );
         })}
@@ -71,8 +86,9 @@ function RankingGrid({
     </View>
   );
 }
+
 function StatisticsGrid({ statistics }: { statistics: SubjectStatistic[] }) {
-  const theme = useTheme();
+  const tokens = useBentoTheme();
   return (
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
       {statistics
@@ -84,13 +100,13 @@ function StatisticsGrid({ statistics }: { statistics: SubjectStatistic[] }) {
               flexGrow: 1,
               flexBasis: '30%',
               minWidth: 92,
-              minHeight: 72,
-              borderRadius: 8,
-              padding: 8,
-              backgroundColor: theme.colors.surface,
+              minHeight: 68,
+              borderRadius: radius.md,
+              padding: 10,
+              backgroundColor: tokens.subtleSurface,
             }}
           >
-            <Text variant="labelMedium">
+            <Text variant="labelMedium" style={{ color: tokens.textMuted }}>
               {stat.scope === '总排名' ? '联考' : stat.scope === '年级' ? '学校' : stat.scope}
               {stat.averageScore !== undefined ? '均分' : '人数'}
             </Text>
@@ -103,12 +119,18 @@ function StatisticsGrid({ statistics }: { statistics: SubjectStatistic[] }) {
               }}
             >
               {stat.averageScore !== undefined ? (
-                <Text variant="titleLarge">{stat.averageScore}</Text>
+                <Text variant="titleLarge" style={[tabularNumStyle, { fontWeight: '700' }]}>
+                  {stat.averageScore}
+                </Text>
               ) : (
-                <Text variant="titleLarge">{stat.participantCount} 人</Text>
+                <Text variant="titleLarge" style={[tabularNumStyle, { fontWeight: '700' }]}>
+                  {stat.participantCount} 人
+                </Text>
               )}
               {stat.averageScore !== undefined && stat.participantCount !== undefined && (
-                <Text variant="bodySmall">/ {stat.participantCount}</Text>
+                <Text variant="bodySmall" style={[tabularNumStyle, { color: tokens.textMuted }]}>
+                  / {stat.participantCount}
+                </Text>
               )}
             </View>
           </View>
@@ -116,6 +138,7 @@ function StatisticsGrid({ statistics }: { statistics: SubjectStatistic[] }) {
     </View>
   );
 }
+
 function RankingSummary({
   rankings,
   ranking,
@@ -134,7 +157,9 @@ function RankingSummary({
     const otherTitle = assigned.length || original.length ? '其他排名' : undefined;
     return (
       <Card>
-        <Text variant="titleLarge">排名</Text>
+        <Text variant="titleLarge" style={{ fontWeight: '700' }}>
+          排名
+        </Text>
         <View style={{ gap: 16 }}>
           {assigned.length > 0 && (
             <RankingGrid title="赋分排名" rankings={assigned} defeatRates={defeatRates} />
@@ -151,11 +176,89 @@ function RankingSummary({
   }
   return ranking ? (
     <Card>
-      <Text variant="titleLarge">排名</Text>
-      <RankingGrid title="联考" rankings={[ranking]} defeatRates={defeatRates} />
+      <Text variant="titleLarge" style={{ fontWeight: '700' }}>
+        排名
+      </Text>
+      <RankingGrid rankings={[ranking]} defeatRates={defeatRates} />
     </Card>
   ) : null;
 }
+
+function SubjectRateBoard({
+  subjects,
+  onSelect,
+}: {
+  subjects: SubjectScore[];
+  onSelect: (subject: SubjectScore) => void;
+}) {
+  const tokens = useBentoTheme();
+  const scored = subjects.filter(
+    (subject): subject is SubjectScore & { score: number; maxScore: number } =>
+      subject.status !== 'absent' &&
+      subject.score !== undefined &&
+      subject.maxScore !== undefined &&
+      subject.maxScore > 0,
+  );
+  if (scored.length < 2) return null;
+  return (
+    <CollapsibleCard title="各科得分率对比" defaultExpanded>
+      <View style={{ gap: spacing.sm }}>
+        {scored.map((subject, index) => {
+          const ratio = Math.min(1, Math.max(0, subject.score / subject.maxScore));
+          const pct = Math.round(ratio * 100);
+          const { fg } = scoreRateColors(ratio, tokens);
+          return (
+            <Pressable
+              key={`${subject.id ?? subject.subject}-${index}`}
+              accessibilityRole="button"
+              onPress={() => onSelect(subject)}
+              style={({ pressed }) => [
+                { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 2 },
+                pressed ? { opacity: 0.72 } : null,
+              ]}
+            >
+              <Text
+                variant="labelMedium"
+                numberOfLines={1}
+                style={{ width: 52, fontWeight: '600', color: tokens.text }}
+              >
+                {subject.subject}
+              </Text>
+              <View
+                style={{
+                  flex: 1,
+                  height: 8,
+                  borderRadius: radius.pill,
+                  backgroundColor: tokens.subtleSurface,
+                  overflow: 'hidden',
+                }}
+              >
+                <View
+                  style={{
+                    width: `${pct}%`,
+                    height: 8,
+                    borderRadius: radius.pill,
+                    backgroundColor: fg,
+                  }}
+                />
+              </View>
+              <Text
+                variant="labelMedium"
+                style={[
+                  tabularNumStyle,
+                  { width: 42, textAlign: 'right', fontWeight: '700', color: tokens.text },
+                ]}
+              >
+                {pct}%
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </CollapsibleCard>
+  );
+}
+
 function SubjectCard({
   subject,
   onPress,
@@ -165,9 +268,16 @@ function SubjectCard({
   onPress: () => void;
   providerId?: string;
 }) {
-  const theme = useTheme();
+  const tokens = useBentoTheme();
   const context = subject.providerContext;
   const absent = subject.status === 'absent';
+  const hasRatio =
+    !absent &&
+    subject.score !== undefined &&
+    subject.maxScore !== undefined &&
+    subject.maxScore > 0;
+  const ratio = hasRatio ? Math.min(1, Math.max(0, subject.score! / subject.maxScore!)) : 0;
+  const barColor = hasRatio ? scoreRateColors(ratio, tokens).fg : tokens.cardBorder;
   const ranks = [
     { label: '班级', rank: context?.classRank, total: context?.classCount },
     { label: '学校', rank: context?.gradeRank, total: context?.gradeCount },
@@ -177,96 +287,144 @@ function SubjectCard({
       item.rank !== undefined,
   );
   return (
-    <Card compact>
+    <Card compact style={absent ? { opacity: 0.65 } : undefined}>
       <Pressable
         disabled={absent}
         onPress={absent ? undefined : onPress}
         accessibilityRole="button"
         accessibilityState={{ disabled: absent }}
         accessibilityLabel={absent ? `${subject.subject}，缺考` : `查看${subject.subject}详情`}
-        style={{ paddingVertical: 8, gap: 6 }}
+        style={({ pressed }) => [
+          { paddingVertical: 12, flexDirection: 'row', gap: 10 },
+          pressed && !absent ? { opacity: 0.78 } : null,
+        ]}
       >
         <View
-          style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}
-        >
-          <View
-            style={{
-              minWidth: 0,
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 8,
-              flexShrink: 1,
-            }}
-          >
-            <Text variant="titleMedium" numberOfLines={1}>
-              {subject.subject}
-            </Text>
-            {absent ? (
-              <Badge label="缺考" />
-            ) : (
-              <GradeBadge
-                providerId={providerId}
-                grade={subject.grade}
-                percentile={context?.gradePercentile}
-              />
+          style={{
+            width: 4,
+            borderRadius: radius.pill,
+            backgroundColor: barColor,
+          }}
+        />
+        <View style={{ flex: 1, minWidth: 0, gap: 6 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 4 }}>
+            <View
+              style={{
+                flex: 1,
+                minWidth: 0,
+                flexDirection: 'row',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                columnGap: 8,
+                rowGap: 4,
+              }}
+            >
+              <Text
+                variant="titleMedium"
+                numberOfLines={1}
+                style={{ fontWeight: '700', maxWidth: '100%' }}
+              >
+                {subject.subject}
+              </Text>
+              {absent ? (
+                <Badge label="缺考" />
+              ) : (
+                <GradeBadge
+                  providerId={providerId}
+                  grade={subject.grade}
+                  percentile={context?.gradePercentile}
+                  style={{ maxWidth: '100%' }}
+                />
+              )}
+            </View>
+            {!absent && (
+              <List.Icon icon="chevron-right" style={{ margin: 0, width: 24, flexShrink: 0 }} />
             )}
           </View>
-          {!absent && <List.Icon icon="chevron-right" style={{ margin: 0 }} />}
-        </View>
-        {subject.score !== undefined && (
-          <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
-            <Text
-              variant="headlineSmall"
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              style={{ flexShrink: 1 }}
-            >
-              {subject.score}
-              {subject.maxScore !== undefined && (
-                <Text variant="bodyMedium"> / {subject.maxScore}</Text>
-              )}
-            </Text>
-            {context?.originalScore !== undefined && context.scaledScore !== undefined ? (
-              <Text variant="bodySmall" numberOfLines={1}>{`原始 ${context.originalScore}`}</Text>
-            ) : null}
-          </View>
-        )}
-        {ranks.length > 0 && (
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-            {ranks.map((item) => (
-              <View
-                key={item.label}
-                style={{
-                  flexGrow: 1,
-                  flexBasis: '30%',
-                  borderRadius: 6,
-                  paddingHorizontal: 6,
-                  paddingVertical: 3,
-                  backgroundColor: theme.colors.surface,
-                }}
+          {subject.score !== undefined && (
+            <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
+              <Text
+                variant="headlineSmall"
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                style={{ flexShrink: 1 }}
               >
+                {subject.score}
+                {subject.maxScore !== undefined && (
+                  <Text variant="bodyMedium"> / {subject.maxScore}</Text>
+                )}
+              </Text>
+              {context?.originalScore !== undefined && context.scaledScore !== undefined ? (
+                <Text
+                  variant="bodySmall"
+                  numberOfLines={1}
+                  style={[tabularNumStyle, { color: tokens.textMuted }]}
+                >
+                  {`原始 ${context.originalScore}`}
+                </Text>
+              ) : null}
+            </View>
+          )}
+          {hasRatio ? (
+            <View
+              style={{
+                height: 4,
+                borderRadius: radius.pill,
+                backgroundColor: tokens.subtleSurface,
+                overflow: 'hidden',
+              }}
+            >
+              <View
+                style={{
+                  width: `${Math.round(ratio * 100)}%`,
+                  height: 4,
+                  borderRadius: radius.pill,
+                  backgroundColor: barColor,
+                }}
+              />
+            </View>
+          ) : null}
+          {ranks.length > 0 && (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+              {ranks.map((item) => (
                 <View
+                  key={item.label}
                   style={{
-                    flexDirection: 'row',
-                    justifyContent: 'space-between',
-                    alignItems: 'baseline',
+                    flexGrow: 1,
+                    flexBasis: '30%',
+                    borderRadius: radius.sm,
+                    paddingHorizontal: 8,
+                    paddingVertical: 4,
+                    backgroundColor: tokens.subtleSurface,
                   }}
                 >
-                  <Text variant="labelSmall">{item.label}</Text>
-                  <Text variant="titleSmall">
-                    {formatRankText(item.rank)}
-                    {item.total ? ` / ${item.total}` : ''}
-                  </Text>
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                      alignItems: 'baseline',
+                    }}
+                  >
+                    <Text variant="labelSmall" style={{ color: tokens.textMuted }}>
+                      {item.label}
+                    </Text>
+                    <Text variant="titleSmall" style={[tabularNumStyle, { fontWeight: '600' }]}>
+                      {formatRankText(item.rank)}
+                      {item.total ? ` / ${item.total}` : ''}
+                    </Text>
+                  </View>
                 </View>
-              </View>
-            ))}
-          </View>
-        )}
+              ))}
+            </View>
+          )}
+        </View>
       </Pressable>
     </Card>
   );
 }
+
 export default function Result() {
+  const tokens = useBentoTheme();
   const { accountId, examId, examName } = useLocalSearchParams<{
     accountId: string;
     examId: string;
@@ -300,31 +458,48 @@ export default function Result() {
   const result = query.data;
   const displayName = examDisplayName(result, examName) ?? '考试详情';
   const selectedReport =
-    result.reports?.find((item) => item.id === reportId) ?? result.reports?.[0];
+    result.reports?.find((item) => item.id === (result.resolvedReportId ?? reportId)) ??
+    result.reports?.[0];
   const noticeKey = result.notice ? `${result.examId}:${result.notice.id}` : undefined;
   const notice =
     result.notice && noticeKey && !dismissedNotices.includes(noticeKey) ? result.notice : undefined;
+
+  const hasTotalRing =
+    result.totalScore !== undefined &&
+    result.maxTotalScore !== undefined &&
+    result.maxTotalScore > 0;
+  const totalRatio = hasTotalRing
+    ? Math.min(1, Math.max(0, result.totalScore! / result.maxTotalScore!))
+    : 0;
+  const totalRingColor = hasTotalRing ? scoreRateColors(totalRatio, tokens).fg : tokens.accent;
+
+  const openSubject = (subject: SubjectScore) => {
+    router.push({
+      pathname: '/subject',
+      params: {
+        accountId,
+        examId,
+        examName: displayName,
+        ...(selectedReport ? { reportId: selectedReport.id } : {}),
+        subjectId: subject.id ?? subject.subject,
+        subject: subject.subject,
+      },
+    });
+  };
+
   return (
     <Screen>
       <Header title={displayName} back fitTitle />
       <Body>
         {notice ? (
-          <Card>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <Text variant="bodySmall" style={{ flex: 1 }}>
-                {notice.text}
-              </Text>
-              <IconButton
-                icon="close"
-                size={18}
-                style={{ marginVertical: 0 }}
-                accessibilityLabel="关闭提示"
-                onPress={() => {
-                  if (noticeKey) dismissNotice(noticeKey);
-                }}
-              />
-            </View>
-          </Card>
+          <StatusBanner
+            tone="warn"
+            icon="information-outline"
+            text={notice.text}
+            onDismiss={() => {
+              if (noticeKey) dismissNotice(noticeKey);
+            }}
+          />
         ) : null}
         <Card>
           {result.reports && result.reports.length > 1 ? (
@@ -338,6 +513,7 @@ export default function Result() {
                     mode="outlined"
                     compact
                     icon="chevron-down"
+                    style={{ borderRadius: radius.pill }}
                     contentStyle={{ flexDirection: 'row-reverse' }}
                     onPress={() => setReportMenuVisible(true)}
                   >
@@ -359,39 +535,72 @@ export default function Result() {
               </Menu>
             </View>
           ) : null}
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <Text variant="labelLarge">总分</Text>
-            <GradeBadge
-              providerId={account?.providerId}
-              grade={result.grade}
-              percentile={result.gradePercentile}
-            />
-          </View>
-          {(result.totalScore !== undefined || result.originalTotalScore !== undefined) && (
-            <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 8 }}>
-              {result.totalScore !== undefined && (
-                <Text variant="displaySmall">
-                  {result.totalScore}
-                  {result.maxTotalScore !== undefined && (
-                    <Text variant="bodyMedium"> / {result.maxTotalScore}</Text>
+
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+            {hasTotalRing ? (
+              <ScoreRing progress={totalRatio} size={64} strokeWidth={6} color={totalRingColor} />
+            ) : null}
+            <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+              <View
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}
+              >
+                <Text variant="labelLarge" style={{ color: tokens.textMuted }}>
+                  总分
+                </Text>
+                <GradeBadge
+                  providerId={account?.providerId}
+                  grade={result.grade}
+                  percentile={result.gradePercentile}
+                />
+              </View>
+              {(result.totalScore !== undefined || result.originalTotalScore !== undefined) && (
+                <View
+                  style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}
+                >
+                  {result.totalScore !== undefined && (
+                    <Text variant="displaySmall" style={[tabularNumStyle, { fontWeight: '700' }]}>
+                      {result.totalScore}
+                      {result.maxTotalScore !== undefined && (
+                        <Text
+                          variant="bodyMedium"
+                          style={[tabularNumStyle, { color: tokens.textMuted }]}
+                        >
+                          {' '}
+                          / {result.maxTotalScore}
+                        </Text>
+                      )}
+                    </Text>
                   )}
-                </Text>
+                  {result.originalTotalScore !== undefined ? (
+                    <Text
+                      variant="bodySmall"
+                      style={[tabularNumStyle, { color: tokens.textMuted }]}
+                    >
+                      原始 {result.originalTotalScore}
+                    </Text>
+                  ) : null}
+                </View>
               )}
-              {result.originalTotalScore !== undefined ? (
-                <Text variant="bodySmall" style={{ paddingBottom: 6 }}>
-                  原始 {result.originalTotalScore}
-                </Text>
-              ) : null}
             </View>
-          )}
+          </View>
+
           {result.participantCount !== undefined &&
           !result.statistics?.some((stat) => stat.participantCount !== undefined) ? (
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <Text>考生人数 {result.participantCount} 人</Text>
-              {result.isUnion !== undefined && <Badge label={result.isUnion ? '联考' : '校考'} />}
+              <Text style={tabularNumStyle}>考生人数 {result.participantCount} 人</Text>
+              {result.isUnion !== undefined && (
+                <Badge
+                  label={result.isUnion ? '联考' : '校考'}
+                  tone={result.isUnion ? 'primary' : 'default'}
+                />
+              )}
             </View>
           ) : null}
-          {result.publishedAt && <Text variant="bodySmall">发布时间 {result.publishedAt}</Text>}
+          {result.publishedAt && (
+            <Text variant="bodySmall" style={[tabularNumStyle, { color: tokens.textMuted }]}>
+              发布时间 {result.publishedAt}
+            </Text>
+          )}
           {result.statistics?.length ? <StatisticsGrid statistics={result.statistics} /> : null}
         </Card>
         <RankingSummary
@@ -399,6 +608,7 @@ export default function Result() {
           ranking={result.ranking}
           defeatRates={result.defeatRates}
         />
+        <SubjectRateBoard subjects={result.subjects} onSelect={openSubject} />
         <View
           style={{
             flexDirection: 'row',
@@ -424,19 +634,7 @@ export default function Result() {
                   <SubjectCard
                     subject={subject}
                     providerId={account?.providerId}
-                    onPress={() =>
-                      router.push({
-                        pathname: '/subject',
-                        params: {
-                          accountId,
-                          examId,
-                          examName: displayName,
-                          ...(selectedReport ? { reportId: selectedReport.id } : {}),
-                          subjectId: subject.id ?? subject.subject,
-                          subject: subject.subject,
-                        },
-                      })
-                    }
+                    onPress={() => openSubject(subject)}
                   />
                 </View>
               );

@@ -12,6 +12,14 @@ export interface PaletteScheme {
   surfaceVariant: string; onSurfaceVariant: string;
   outline: string; outlineVariant: string;
   inverseSurface: string; inverseOnSurface: string; inversePrimary: string;
+  elevation: {
+    level0: string;
+    level1: string;
+    level2: string;
+    level3: string;
+    level4: string;
+    level5: string;
+  };
 }
 
 export const presetPalettes: Record<string, { light: PaletteScheme; dark: PaletteScheme }> = {
@@ -30,9 +38,9 @@ export const presetPalettes: Record<string, { light: PaletteScheme; dark: Palett
       "onTertiary": "#ffffff",
       "tertiaryContainer": "#fed7f9",
       "onTertiaryContainer": "#2b122b",
-      "background": "#fefbff",
+      "background": "#f5f3f7",
       "onBackground": "#1b1b1f",
-      "surface": "#fefbff",
+      "surface": "#ffffff",
       "onSurface": "#1b1b1f",
       "surfaceVariant": "#e1e2ec",
       "onSurfaceVariant": "#45464f",
@@ -40,7 +48,15 @@ export const presetPalettes: Record<string, { light: PaletteScheme; dark: Palett
       "outlineVariant": "#c5c6d0",
       "inverseSurface": "#303034",
       "inverseOnSurface": "#f2f0f4",
-      "inversePrimary": "#b2c5ff"
+      "inversePrimary": "#b2c5ff",
+      "elevation": {
+        "level0": "transparent",
+        "level1": "#f2f0f4",
+        "level2": "#eceaee",
+        "level3": "#e6e4e9",
+        "level4": "#e4e2e6",
+        "level5": "#dedce0"
+      }
     },
     dark: {
       "primary": "#b2c5ff",
@@ -55,9 +71,9 @@ export const presetPalettes: Record<string, { light: PaletteScheme; dark: Palett
       "onTertiary": "#412741",
       "tertiaryContainer": "#5a3d59",
       "onTertiaryContainer": "#fed7f9",
-      "background": "#1b1b1f",
+      "background": "#151519",
       "onBackground": "#e4e2e6",
-      "surface": "#1b1b1f",
+      "surface": "#1f1f23",
       "onSurface": "#e4e2e6",
       "surfaceVariant": "#45464f",
       "onSurfaceVariant": "#c5c6d0",
@@ -65,7 +81,15 @@ export const presetPalettes: Record<string, { light: PaletteScheme; dark: Palett
       "outlineVariant": "#45464f",
       "inverseSurface": "#e4e2e6",
       "inverseOnSurface": "#1b1b1f",
-      "inversePrimary": "#0856cf"
+      "inversePrimary": "#0856cf",
+      "elevation": {
+        "level0": "transparent",
+        "level1": "#252629",
+        "level2": "#292a2d",
+        "level3": "#2e2e31",
+        "level4": "#323236",
+        "level5": "#36373a"
+      }
     },
   },
   /** 绿 */
@@ -83,9 +107,9 @@ export const presetPalettes: Record<string, { light: PaletteScheme; dark: Palett
       "onTertiary": "#ffffff",
       "tertiaryContainer": "#bcebf0",
       "onTertiaryContainer": "#002023",
-      "background": "#fcfdf6",
+      "background": "#f3f4ee",
       "onBackground": "#1a1c19",
-      "surface": "#fcfdf6",
+      "surface": "#ffffff",
       "onSurface": "#1a1c19",
       "surfaceVariant": "#dee5d8",
       "onSurfaceVariant": "#424940",
@@ -93,7 +117,15 @@ export const presetPalettes: Record<string, { light: PaletteScheme; dark: Palett
       "outlineVariant": "#c2c9bd",
       "inverseSurface": "#2f312d",
       "inverseOnSurface": "#f0f1eb",
-      "inversePrimary": "#88d982"
+      "inversePrimary": "#88d982",
+      "elevation": {
+        "level0": "transparent",
+        "level1": "#f0f1eb",
+        "level2": "#ebebe5",
+        "level3": "#e5e6e0",
+        "level4": "#e2e3dd",
+        "level5": "#dcddd7"
+      }
     },
     dark: {
       "primary": "#88d982",
@@ -108,9 +140,9 @@ export const presetPalettes: Record<string, { light: PaletteScheme; dark: Palett
       "onTertiary": "#00363b",
       "tertiaryContainer": "#1f4d52",
       "onTertiaryContainer": "#bcebf0",
-      "background": "#1a1c19",
+      "background": "#141613",
       "onBackground": "#e2e3dd",
-      "surface": "#1a1c19",
+      "surface": "#1e201d",
       "onSurface": "#e2e3dd",
       "surfaceVariant": "#424940",
       "onSurfaceVariant": "#c2c9bd",
@@ -118,7 +150,15 @@ export const presetPalettes: Record<string, { light: PaletteScheme; dark: Palett
       "outlineVariant": "#424940",
       "inverseSurface": "#e2e3dd",
       "inverseOnSurface": "#1a1c19",
-      "inversePrimary": "#1b6d24"
+      "inversePrimary": "#1b6d24",
+      "elevation": {
+        "level0": "transparent",
+        "level1": "#242623",
+        "level2": "#282b27",
+        "level3": "#2d2f2b",
+        "level4": "#31332f",
+        "level5": "#353834"
+      }
     },
   },
   /** 黄 */
@@ -136,9 +176,9 @@ export const presetPalettes: Record<string, { light: PaletteScheme; dark: Palett
       "onTertiary": "#ffffff",
       "tertiaryContainer": "#d2eabd",
       "onTertiaryContainer": "#0e2004",
-      "background": "#fffbff",
+      "background": "#fcf2e9",
       "onBackground": "#1f1b16",
-      "surface": "#fffbff",
+      "surface": "#ffffff",
       "onSurface": "#1f1b16",
       "surfaceVariant": "#efe0cf",
       "onSurfaceVariant": "#4f4539",
@@ -146,7 +186,15 @@ export const presetPalettes: Record<string, { light: PaletteScheme; dark: Palett
       "outlineVariant": "#d2c4b4",
       "inverseSurface": "#34302a",
       "inverseOnSurface": "#f9efe7",
-      "inversePrimary": "#ffba45"
+      "inversePrimary": "#ffba45",
+      "elevation": {
+        "level0": "transparent",
+        "level1": "#f9efe7",
+        "level2": "#f3e9e1",
+        "level3": "#ede4db",
+        "level4": "#eae1d9",
+        "level5": "#e4dbd3"
+      }
     },
     dark: {
       "primary": "#ffba45",
@@ -161,9 +209,9 @@ export const presetPalettes: Record<string, { light: PaletteScheme; dark: Palett
       "onTertiary": "#233517",
       "tertiaryContainer": "#394c2b",
       "onTertiaryContainer": "#d2eabd",
-      "background": "#1f1b16",
+      "background": "#191510",
       "onBackground": "#eae1d9",
-      "surface": "#1f1b16",
+      "surface": "#231f1a",
       "onSurface": "#eae1d9",
       "surfaceVariant": "#4f4539",
       "onSurfaceVariant": "#d2c4b4",
@@ -171,7 +219,15 @@ export const presetPalettes: Record<string, { light: PaletteScheme; dark: Palett
       "outlineVariant": "#4f4539",
       "inverseSurface": "#eae1d9",
       "inverseOnSurface": "#1f1b16",
-      "inversePrimary": "#805600"
+      "inversePrimary": "#805600",
+      "elevation": {
+        "level0": "transparent",
+        "level1": "#292520",
+        "level2": "#2e2924",
+        "level3": "#322d28",
+        "level4": "#36322c",
+        "level5": "#3b3631"
+      }
     },
   },
   /** 红 */
@@ -189,9 +245,9 @@ export const presetPalettes: Record<string, { light: PaletteScheme; dark: Palett
       "onTertiary": "#ffffff",
       "tertiaryContainer": "#fedea6",
       "onTertiaryContainer": "#261900",
-      "background": "#fffbff",
+      "background": "#fef1ef",
       "onBackground": "#201a19",
-      "surface": "#fffbff",
+      "surface": "#ffffff",
       "onSurface": "#201a19",
       "surfaceVariant": "#f5dddb",
       "onSurfaceVariant": "#534341",
@@ -199,7 +255,15 @@ export const presetPalettes: Record<string, { light: PaletteScheme; dark: Palett
       "outlineVariant": "#d8c2bf",
       "inverseSurface": "#362f2e",
       "inverseOnSurface": "#fbeeec",
-      "inversePrimary": "#ffb4ac"
+      "inversePrimary": "#ffb4ac",
+      "elevation": {
+        "level0": "transparent",
+        "level1": "#fbeeec",
+        "level2": "#f5e8e6",
+        "level3": "#f0e2e1",
+        "level4": "#ede0de",
+        "level5": "#e7dad8"
+      }
     },
     dark: {
       "primary": "#ffb4ac",
@@ -214,9 +278,9 @@ export const presetPalettes: Record<string, { light: PaletteScheme; dark: Palett
       "onTertiary": "#3f2d04",
       "tertiaryContainer": "#584419",
       "onTertiaryContainer": "#fedea6",
-      "background": "#201a19",
+      "background": "#1a1413",
       "onBackground": "#ede0de",
-      "surface": "#201a19",
+      "surface": "#251e1d",
       "onSurface": "#ede0de",
       "surfaceVariant": "#534341",
       "onSurfaceVariant": "#d8c2bf",
@@ -224,7 +288,15 @@ export const presetPalettes: Record<string, { light: PaletteScheme; dark: Palett
       "outlineVariant": "#534341",
       "inverseSurface": "#ede0de",
       "inverseOnSurface": "#201a19",
-      "inversePrimary": "#b91d20"
+      "inversePrimary": "#b91d20",
+      "elevation": {
+        "level0": "transparent",
+        "level1": "#2b2423",
+        "level2": "#2f2828",
+        "level3": "#342d2c",
+        "level4": "#383130",
+        "level5": "#3d3534"
+      }
     },
   }
 };

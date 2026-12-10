@@ -3,7 +3,7 @@ import { QuestionScoreGroups } from '../question-score-groups';
 import type { QuestionScore, QuestionScoreSummary } from '../domain/models';
 import { flattenQuestions, isWrongQuestion } from '../services/subjects';
 import { zhixueQuestionAnswers, zhixueQuestions } from '../providers/zhixue-checksheet';
-import { v25Questions } from '../providers/zhixue-v25';
+import { v25QuestionReport } from '../providers/zhixue-v25';
 
 const { renderToStaticMarkup } = jest.requireActual<{
   renderToStaticMarkup: (element: ReactElement) => string;
@@ -27,7 +27,7 @@ const questions: QuestionScore[] = [
   { id: 'q2', label: '主观小题', kind: 'subjective', score: 0, maxScore: 6 },
 ];
 it('renders school averages from modern Zhixue answer data, including a genuine zero', () => {
-  const parsed = v25Questions({
+  const { questions: parsed } = v25QuestionReport({
     answerInfoDTOList: [
       { topicNumber: 1, dispTitle: '虚构小题1', score: 0, standardScore: 4, gradeAvgScore: 0 },
       { topicNumber: 2, dispTitle: '虚构小题2', gradeAvgScore: 2.345 },

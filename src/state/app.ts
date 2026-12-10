@@ -10,30 +10,36 @@ interface AppState {
   seedColor: string;
   debugMode: boolean;
   showAbsentSubjects: boolean;
+  showExamStudentName: boolean;
   septnetGradeDisplay: GradeDisplayMode;
   dismissedNotices: string[];
   setShowAbsentSubjects: (show: boolean) => void;
+  setShowExamStudentName: (show: boolean) => void;
   setSeptnetGradeDisplay: (mode: GradeDisplayMode) => void;
   setTheme: (theme: Theme) => void;
   setSeedColor: (seedColor: string) => void;
-  enableDebugMode: () => void;
+  toggleDebugMode: () => boolean;
   dismissNotice: (id: string) => void;
 }
 
-export const useAppStore = create<AppState>((set) => ({
+export const useAppStore = create<AppState>((set, get) => ({
   theme: 'system',
   seedColor: defaultSeedColor,
   debugMode: false,
   showAbsentSubjects: true,
+  showExamStudentName: true,
   septnetGradeDisplay: 'both',
   dismissedNotices: [],
   setShowAbsentSubjects: (showAbsentSubjects) => set({ showAbsentSubjects }),
+  setShowExamStudentName: (showExamStudentName) => set({ showExamStudentName }),
   setSeptnetGradeDisplay: (septnetGradeDisplay) => set({ septnetGradeDisplay }),
   setTheme: (theme) => set({ theme }),
   setSeedColor: (seedColor) => set({ seedColor }),
-  enableDebugMode: () => {
-    setDiagnosticDebugMode(true);
-    set({ debugMode: true });
+  toggleDebugMode: () => {
+    const debugMode = !get().debugMode;
+    setDiagnosticDebugMode(debugMode);
+    set({ debugMode });
+    return debugMode;
   },
   dismissNotice: (id) =>
     set((state) =>
@@ -47,6 +53,38 @@ export const useAppStore = create<AppState>((set) => ({
 // zustand persist 中间件与 expo-secure-store 适配在 Hermes 上初始化即崩（undefined is not a function），故手动读写。
 const STORAGE_KEY = 'magicmirror.ui.v1';
 let hydrationStarted = false;
+let hydrated = false;
+let applyingSavedPreferences = false;
+const preferenceKeys = [
+  'theme',
+  'seedColor',
+  'showAbsentSubjects',
+  'showExamStudentName',
+  'septnetGradeDisplay',
+  'dismissedNotices',
+] as const;
+const changedDuringHydration = new Set<(typeof preferenceKeys)[number]>();
+let latestWrite: string | undefined;
+let lastWritten: string | undefined;
+let writeQueue = Promise.resolve();
+
+function persistPreferences(state: AppState) {
+  const payload = JSON.stringify(
+    Object.fromEntries(preferenceKeys.map((key) => [key, state[key]])),
+  );
+  if (latestWrite === payload) return;
+  latestWrite = payload;
+  writeQueue = writeQueue
+    .then(async () => {
+      if (latestWrite === payload && lastWritten !== payload) {
+        await SecureStore.setItemAsync(STORAGE_KEY, payload);
+        lastWritten = payload;
+      }
+    })
+    .catch(() => {
+      // 偏好写入失败不阻塞使用。
+    });
+}
 
 /** 从安全存储恢复显示偏好；幂等，应用启动时调用一次。读不到或损坏时保持默认值。 */
 export async function hydratePreferences(): Promise<void> {
@@ -58,8 +96,7 @@ export async function hydratePreferences(): Promise<void> {
     const parsed: unknown = JSON.parse(raw);
     const record =
       typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : {};
-    // 一次恢复全部字段，避免中间状态写回存储时遗漏其他已保存偏好。
-    useAppStore.setState({
+    const saved: Partial<AppState> = {
       ...(record.theme === 'system' || record.theme === 'light' || record.theme === 'dark'
         ? { theme: record.theme }
         : {}),
@@ -68,6 +105,9 @@ export async function hydratePreferences(): Promise<void> {
         : {}),
       ...(typeof record.showAbsentSubjects === 'boolean'
         ? { showAbsentSubjects: record.showAbsentSubjects }
+        : {}),
+      ...(typeof record.showExamStudentName === 'boolean'
+        ? { showExamStudentName: record.showExamStudentName }
         : {}),
       ...(isGradeDisplayMode(record.septnetGradeDisplay)
         ? { septnetGradeDisplay: record.septnetGradeDisplay }
@@ -79,23 +119,31 @@ export async function hydratePreferences(): Promise<void> {
             ),
           }
         : {}),
-    });
+    };
+    if (changedDuringHydration.has('dismissedNotices') && saved.dismissedNotices) {
+      saved.dismissedNotices = [
+        ...new Set([...saved.dismissedNotices, ...useAppStore.getState().dismissedNotices]),
+      ];
+    }
+    for (const key of changedDuringHydration) {
+      if (key !== 'dismissedNotices') delete saved[key];
+    }
+    applyingSavedPreferences = true;
+    useAppStore.setState(saved);
   } catch {
     // 偏好读取失败不影响使用，保持默认值。
+  } finally {
+    applyingSavedPreferences = false;
+    hydrated = true;
+    if (changedDuringHydration.size) persistPreferences(useAppStore.getState());
+    changedDuringHydration.clear();
   }
 }
 
-useAppStore.subscribe((state) => {
-  void SecureStore.setItemAsync(
-    STORAGE_KEY,
-    JSON.stringify({
-      theme: state.theme,
-      seedColor: state.seedColor,
-      showAbsentSubjects: state.showAbsentSubjects,
-      septnetGradeDisplay: state.septnetGradeDisplay,
-      dismissedNotices: state.dismissedNotices,
-    }),
-  ).catch(() => {
-    // 偏好写入失败不阻塞使用，重启后回退默认值。
-  });
+useAppStore.subscribe((state, previous) => {
+  if (applyingSavedPreferences) return;
+  const changed = preferenceKeys.filter((key) => state[key] !== previous[key]);
+  if (!changed.length) return;
+  if (hydrated) persistPreferences(state);
+  else changed.forEach((key) => changedDuringHydration.add(key));
 });

@@ -7,7 +7,7 @@ import { fetchSheetImage, sheetImageErrorMessage } from '../services/sheet-image
 // 捕获传给原生 Image 的属性，验证解码方式；图片地址解析走真实的 SheetImage 逻辑。
 type CapturedImageProps = {
   resizeMethod?: string;
-  source?: { uri?: string };
+  source?: { uri?: string; cache?: string };
   onError: () => void;
   onLoad: (event: { nativeEvent: { source: { width: number; height: number } } }) => void;
 };
@@ -67,6 +67,35 @@ it('列表图片按显示尺寸解码，查看器保持原分辨率', async () =
   }
 });
 
+it('同一远程直链只在显式刷新时让原生 Image 绕过缓存', async () => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const fetch = jest.mocked(fetchSheetImage);
+  try {
+    fetch.mockResolvedValueOnce(sheet.url);
+    await act(async () => root.render(<AdaptiveSheetImage sheet={sheet} />));
+    expect(mockImageProps.at(-1)?.source).toEqual({ uri: sheet.url });
+
+    fetch.mockResolvedValueOnce(sheet.url);
+    await act(async () =>
+      root.render(
+        <AdaptiveSheetImage sheet={sheet} reloadKey={1} shouldForceRefresh={() => true} />,
+      ),
+    );
+    expect(mockImageProps.at(-1)?.source).toEqual({ uri: sheet.url, cache: 'reload' });
+
+    fetch.mockResolvedValueOnce(sheet.url);
+    await act(async () =>
+      root.render(
+        <AdaptiveSheetImage sheet={sheet} reloadKey={2} shouldForceRefresh={() => false} />,
+      ),
+    );
+    expect(mockImageProps.at(-1)?.source).toEqual({ uri: sheet.url });
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
 it('在加载超时后显示归档提示，忽略迟到的图片下载结果', async () => {
   jest.useFakeTimers();
   const container = document.createElement('div');
@@ -118,6 +147,68 @@ it('图片加载成功后取消超时诊断', async () => {
   } finally {
     await act(async () => root.unmount());
     jest.useRealTimers();
+  }
+});
+
+it.each([false, true])('隔离下载失败时不使用原生远程回退（匿名模式 %s）', async (anonymous) => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  mockImageProps.length = 0;
+  const headers = anonymous ? undefined : { Cookie: 'fictional-cookie', Referer: sheet.url };
+  jest.mocked(fetchSheetImage).mockRejectedValueOnce(new Error('图片无法加载'));
+  try {
+    await act(async () =>
+      root.render(
+        <SheetImage
+          sheet={{ ...sheet, headers, downloadWithoutCredentials: anonymous }}
+          style={{ width: 360, height: 520 }}
+        />,
+      ),
+    );
+    expect(fetchSheetImage).toHaveBeenLastCalledWith(
+      sheet.url,
+      anonymous ? undefined : headers,
+      false,
+      anonymous,
+      expect.objectContaining({ signal: expect.anything() }),
+    );
+    expect(mockImageProps).toEqual([]);
+    expect(container.textContent).toContain('图片无法加载');
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('同一图片地址切换会话时立即停止显示旧会话的本地图片', async () => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  mockImageProps.length = 0;
+  const first = { ...sheet, headers: { Cookie: 'first-fictional', Referer: sheet.url } };
+  const second = { ...sheet, headers: { Cookie: 'second-fictional', Referer: sheet.url } };
+  let finish!: (uri: string) => void;
+  jest
+    .mocked(fetchSheetImage)
+    .mockResolvedValueOnce('file:///old.png')
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+  try {
+    await act(async () =>
+      root.render(<SheetImage sheet={first} style={{ width: 360, height: 520 }} />),
+    );
+    expect(container.querySelector('img')).not.toBeNull();
+    expect(mockImageProps.at(-1)?.source?.uri).toBe('file:///old.png');
+    await act(async () =>
+      root.render(<SheetImage sheet={second} style={{ width: 360, height: 520 }} />),
+    );
+    expect(container.querySelector('img')).toBeNull();
+    await act(async () => finish('file:///new.png'));
+    expect(mockImageProps.at(-1)?.source?.uri).toBe('file:///new.png');
+  } finally {
+    await act(async () => root.unmount());
   }
 });
 

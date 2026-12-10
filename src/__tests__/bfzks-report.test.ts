@@ -29,7 +29,7 @@ function response(data: unknown, status = 200): Response {
     json: async () => data,
   } as Response;
 }
-function configured(overrides: Record<string, unknown> = {}) {
+function configured(overrides: Record<string, unknown> = {}, html = page) {
   const transport = jest.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     const action = /\/api\/single\/([^/]+)/.exec(url)?.[1];
@@ -100,7 +100,7 @@ function configured(overrides: Record<string, unknown> = {}) {
       getOSS_CutPaper: { errCode: 0, url: 'https://www.bfzks.com/fictional-cut.png' },
       ...overrides,
     };
-    return action ? response(data[action] ?? {}) : response(page);
+    return action ? response(data[action] ?? {}) : response(html);
   });
   return {
     transport,
@@ -190,6 +190,17 @@ it('only loads a cut image on demand and rejects an unsuccessful or non-http ima
     configured({ getOSS_CutPaper: { errCode: 0, url: 'data:image/svg+xml;base64,AAAA' } }).provider
       .getQuestionAnswerSheet!(session, 'REPORT', '123', '2'),
   ).rejects.toMatchObject({ code: 'UNKNOWN' });
+  const signedCut = 'https://storage.example/cut.png?signature=fictional';
+  await expect(
+    configured({ getOSS_CutPaper: { errCode: 0, url: signedCut } }).provider
+      .getQuestionAnswerSheet!(session, 'REPORT', '123', '2'),
+  ).resolves.toEqual({
+    subject: '第 2 题作答',
+    subjectId: '123',
+    url: signedCut,
+    watermarked: false,
+    downloadWithoutCredentials: true,
+  });
 });
 
 it('keeps unavailable question data separate from a wrong-only empty result', async () => {
@@ -231,6 +242,75 @@ it('honors grade-only and hidden-ranking flags even when numeric data is returne
   expect(detail.questions?.[0].score).toBeUndefined();
   expect(detail.questionScoreSummaries).toBeUndefined();
   expect(detail.statistics).toEqual([]);
+});
+
+it('applies the exam grade-only permission across subject reports', async () => {
+  const { provider, transport } = configured({
+    resultsByGroup: { ...results, scoreShow: 2 },
+    getByAbilityTotalScore: { scoreShow: 1, totalScore: 5, tScore: 999 },
+    getByAbilityScore: { scoreShow: 1, stuSumScore: 5, sumscore: 999 },
+  });
+  const result = await provider.getExamResult(session, 'REPORT');
+  const detail = await provider.getSubjectDetail!(session, 'REPORT', '1', result);
+  expect(result.reportSections?.map((section) => section.id)).toEqual(['class-comparison']);
+  expect(detail.score).toBeUndefined();
+  expect(detail.maxScore).toBeUndefined();
+  expect(detail.questions?.[0]).toMatchObject({ myAnswer: 'A', answer: 'A' });
+  expect(detail.questions?.[0].score).toBeUndefined();
+  expect(detail.questions?.[0].maxScore).toBeUndefined();
+  expect(detail.questions?.[0].providerContext?.difference).toBeUndefined();
+  expect(detail.questionScoreSummaries).toBeUndefined();
+  expect(detail.abilityAnalysis).toBeUndefined();
+  expect(detail.abilityScoreAnalysis).toBeUndefined();
+  expect(detail.chapterAnalysis).toEqual([{ label: '阅读', values: { 达成等级: 'A' } }]);
+  expect(detail.reportSections).toMatchObject([
+    { id: 'chapter-summary', items: [{ label: '章节合计', values: { 整体等级: 'A' } }] },
+  ]);
+  expect(
+    transport.mock.calls.some(([url]) =>
+      /\/(?:getScoreByPaperInfoTitle|getByAbilityScore|getByAbilityTotalScore)\//.test(String(url)),
+    ),
+  ).toBe(false);
+});
+
+it('only exposes unwatermarked originals when scores are hidden or the mode is unknown', async () => {
+  const html = page + '<a href="/api/single/StudentNoImageSheet/SIGN/PAPER/0.png">答题卡</a>';
+  const { provider } = configured(
+    {
+      resultsByGroup: { ...results, scoreShow: 2 },
+      papersgroup: {
+        papers: [
+          { watermak_pic_url: '/marked.png', pic_url: '/original.png' },
+          { watermark_url: '/other-marked.png' },
+          { watermak_pic_url: '/ambiguous.png', pic_url: '/ambiguous.png' },
+        ],
+      },
+    },
+    html,
+  );
+  const result = await provider.getExamResult(session, 'REPORT');
+  const detail = await provider.getSubjectDetail!(session, 'REPORT', '1', result);
+  const original = { url: 'https://www.bfzks.com/original.png', watermarked: false };
+  expect(detail.answerSheets).toMatchObject([original]);
+  await expect(provider.getAnswerSheets!(session, 'REPORT', '1', result)).resolves.toMatchObject([
+    original,
+  ]);
+  await expect(provider.getAnswerSheets!(session, 'REPORT', '1')).resolves.toMatchObject([
+    original,
+  ]);
+  const httpSession = {
+    ...session,
+    providerContext: { ...session.providerContext, host: 'http://bfzks.xueqingroom.cn' },
+  };
+  await expect(provider.getAnswerSheets!(httpSession, 'REPORT', '1')).resolves.toEqual([
+    expect.objectContaining({
+      url: 'http://bfzks.xueqingroom.cn/original.png',
+      downloadWithoutCredentials: true,
+    }),
+  ]);
+  await expect(
+    configured({}, html).provider.getAnswerSheets!(session, 'REPORT', '1'),
+  ).resolves.toEqual([]);
 });
 
 it('shows the official paper maximum after the scaled score', async () => {

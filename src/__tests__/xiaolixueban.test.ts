@@ -595,6 +595,7 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
 
     expect(result.examName).toBe('示例区域考试');
     expect(result.reports).toEqual([{ id: '10', name: '示例类赋分(全体生)' }]);
+    expect(result.resolvedReportId).toBe('10');
     expect(result.totalScore).toBe(455);
     // 原始分只在赋分考试的列表 stat 上（官方文案“我的得分”），赋分为主分数。
     expect(result.originalTotalScore).toBe(404.5);
@@ -687,6 +688,7 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
       { match: '/api/analysis/data/monitor/exam/student/scoreRate', body: scoreRateBody },
     ]);
     const result = await provider.getExamResult(freshSession(), '111', { reportId: '11' });
+    expect(result.resolvedReportId).toBe('11');
     const calls = transport.mock.calls as unknown as [string, RequestInit][];
     const baseIndex = calls.find((call) => call[0].includes('/stat/baseIndex'))!;
     expect(new URL(baseIndex[0]).searchParams.get('statId')).toBe('11');
@@ -718,6 +720,47 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
     ]);
     const result = await provider.getExamResult(freshSession(), '111');
     expect(result.statistics?.map((stat) => stat.scope)).toEqual(['班级', '年级']);
+  });
+
+  it('切换到第二份报告后使用自身分数段，丢弃第一份报告的列表赋分和原始分', async () => {
+    const row = examListBody.data.exam[0];
+    const { provider } = setup([
+      {
+        match: '/api/exam/plan/student/all',
+        body: {
+          status: 0,
+          data: { totalCount: 1, exam: [{ ...row, stat: { ...row.stat, statId: 10 } }] },
+        },
+      },
+      {
+        match: '/weChat/all/schoolExamStat',
+        body: {
+          status: 0,
+          data: [
+            { statId: 10, statName: '报告一', statStatus: 1 },
+            { statId: 11, statName: '报告二', statStatus: 1 },
+          ],
+        },
+      },
+      { match: '/weChat/scoreRankInfo', body: { status: 0, data: { scoreRanking: [] } } },
+      {
+        match: '/school/scoreSection',
+        body: {
+          status: 0,
+          data: {
+            totalScore: 260,
+            fullMark: '400',
+            arrivalNumber: 50,
+            scoreSection: [],
+          },
+        },
+      },
+      ...examReportRoutes(),
+    ]);
+    const result = await provider.getExamResult(freshSession(), '111', { reportId: '11' });
+    expect(result.totalScore).toBe(260);
+    expect(result.maxTotalScore).toBe(400);
+    expect(result.originalTotalScore).toBeUndefined();
   });
 
   it('显示开关关闭分数时仍按实际数据下发总分', async () => {
@@ -782,6 +825,28 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
   });
 
   it('校内科考试：分数取自该科报告视图（statName → courseId）', async () => {
+    const readOtherQuestion = jest.fn(() => 'invalid answer-field');
+    const roster = {
+      status: 0,
+      data: {
+        student: [
+          {
+            studentId: '9999',
+            totalScore: 99,
+            questions: [
+              {
+                get questionNumber() {
+                  return readOtherQuestion();
+                },
+              },
+            ],
+          },
+          paperQuestionRoster.data.student[1],
+        ],
+      },
+    };
+    const courseRoute: Route = { match: '/weChat/courseInfo', body: courseInfoBody };
+    const paperRoute: Route = { match: '/weChat/paper/question', body: roster };
     const { provider, transport } = setup([
       ...loginRoutes(),
       {
@@ -818,7 +883,7 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
         match: '/weChat/info',
         body: { status: 0, data: { examId: 111, examName: '示例校考', examType: 2 } },
       },
-      { match: '/weChat/courseInfo', body: courseInfoBody },
+      courseRoute,
       { match: '/api/exam/display/student/get', body: { status: 0, data: { scoreSection: 1 } } },
       { match: '/api/exam/display/weixinDisplay', body: { status: 0, data: {} } },
       { match: '/weChat/scoreRankInfo', body: { status: 0, data: { originalVolumeStatus: 1 } } },
@@ -867,7 +932,7 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
           ],
         },
       },
-      { match: '/weChat/paper/question', body: paperQuestionRoster },
+      paperRoute,
     ]);
     const result = await provider.getExamResult(freshSession(), '111');
     // 分数段接口自带本人总分，官方口径优先于“各科合计”，因此不再提示推导来源。
@@ -902,6 +967,30 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
       call[0].includes('/weChat/paper/question'),
     );
     expect(paperCalls).toHaveLength(2);
+    // 会话从设备存储重读后对象引用会变，同一学生仍可复用总览已校验的数据。
+    await expect(
+      provider.getSubjectDetail!(freshSession(), '111', '2:5', result),
+    ).resolves.toMatchObject({ subject: '物理', score: 5, maxScore: 10 });
+    const countPaperCalls = () =>
+      transport.mock.calls.filter(([url]) => String(url).includes('/weChat/paper/question')).length;
+    expect(countPaperCalls()).toBe(2);
+    expect(readOtherQuestion).not.toHaveBeenCalled();
+
+    const otherSession = freshSession();
+    otherSession.providerContext = { ...otherSession.providerContext, studentId: '9999' };
+    await expect(provider.getSubjectDetail!(otherSession, '111', '2:5')).rejects.toMatchObject({
+      code: 'UNKNOWN',
+    });
+    expect(countPaperCalls()).toBe(3);
+    expect(readOtherQuestion).toHaveBeenCalledTimes(1);
+
+    courseRoute.body = { status: 10057 };
+    paperRoute.body = { status: 10057 };
+    await expect(
+      provider.getSubjectDetail!(freshSession(), '111', '2:5', result),
+    ).rejects.toMatchObject({ code: 'RESTRICTED' });
+    expect(countPaperCalls()).toBe(4);
+
     const distribution = result.reportSections?.find(
       (section) => section.id === 'xiaolixueban-score-distribution',
     );
@@ -1112,6 +1201,44 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
     expect(detail.reportSections?.[0].distributions?.[0].questions[0].bins).toContainEqual(
       expect.objectContaining({ highlight: true }),
     );
+  });
+
+  it('单科缺少官方排名时保留班级与学校的预估区间', async () => {
+    const { provider } = setup([
+      { match: '/weChat/courseInfo', body: courseInfoBody },
+      { match: '/weChat/paper/question', body: paperQuestionRoster },
+      {
+        match: 'class/course/scoreSection',
+        body: {
+          status: 0,
+          data: [
+            {
+              courseId: 5,
+              participationNumber: 4,
+              scoreSection: [{ open: '0', close: '8', total: 3, cumulative: 4 }],
+            },
+          ],
+        },
+      },
+      {
+        match: 'school/course/scoreSection',
+        body: {
+          status: 0,
+          data: [
+            {
+              courseId: 5,
+              participationNumber: 40,
+              scoreSection: [{ open: '0', close: '8', total: 30, cumulative: 40 }],
+            },
+          ],
+        },
+      },
+    ]);
+    const detail = await provider.getSubjectDetail!(freshSession(), '111', '2:5');
+    expect(detail.statistics).toEqual([
+      { scope: '班级', rank: 2, rankMax: 4, estimate: true, participantCount: 4 },
+      { scope: '年级', rank: 11, rankMax: 40, estimate: true, participantCount: 40 },
+    ]);
   });
 
   it('单科详情在整班数据中找不到本人时拒绝，不回退到其他同学', async () => {

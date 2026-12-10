@@ -14,11 +14,18 @@ export default function AnswerSheets() {
   const { accounts } = useAccounts();
   const revision = accounts.find((account) => account.id === accountId)?.revision;
   const queryClient = useQueryClient();
-  const query = useQuery(
-    answerSheetsQueryOptions(queryClient, accountId, revision, examId, subjectId, reportId),
+  const options = answerSheetsQueryOptions(
+    queryClient,
+    accountId,
+    revision,
+    examId,
+    subjectId,
+    reportId,
   );
+  const query = useQuery(options);
   return (
     <SheetGallery
+      key={JSON.stringify([accountId, revision, examId, subjectId, reportId])}
       accountId={accountId}
       revision={revision}
       examId={examId}
@@ -29,6 +36,7 @@ export default function AnswerSheets() {
       emptyText="平台未提供本场考试的答题卡。"
       refreshText="重新获取答题卡"
       query={query}
+      queryKey={options.queryKey}
     />
   );
 }

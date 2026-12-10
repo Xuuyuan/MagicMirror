@@ -1,20 +1,24 @@
 import { useState } from 'react';
+import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button, Menu, Text } from 'react-native-paper';
 import { useAccounts } from './accounts-context';
 import { ProviderError, type AcademicYear } from './domain/models';
 import { accountStorage } from './storage/accounts';
+import { radius } from './theme';
 
 export function AcademicYearPicker({
   accountId,
   revision,
   years,
   selected,
+  style,
 }: {
   accountId: string;
   revision: string;
   years: AcademicYear[];
   selected?: string;
+  style?: StyleProp<ViewStyle>;
 }) {
   const { reload } = useAccounts();
   const client = useQueryClient();
@@ -37,7 +41,7 @@ export function AcademicYearPicker({
     }
   }
   return (
-    <>
+    <View style={style}>
       <Menu
         visible={visible}
         onDismiss={() => setVisible(false)}
@@ -45,6 +49,7 @@ export function AcademicYearPicker({
           <Button
             mode="outlined"
             icon="calendar"
+            style={{ borderRadius: radius.md }}
             disabled={busy || !years.length}
             loading={busy}
             onPress={() => setVisible(true)}
@@ -66,6 +71,6 @@ export function AcademicYearPicker({
         ))}
       </Menu>
       {error ? <Text accessibilityRole="alert">{error}</Text> : null}
-    </>
+    </View>
   );
 }

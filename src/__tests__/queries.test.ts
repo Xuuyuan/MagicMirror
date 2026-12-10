@@ -2,10 +2,18 @@ import { QueryClient } from '@tanstack/react-query';
 import {
   accountQueryKeys,
   answerSheetsQueryOptions,
+  examResultQueryOptions,
+  paperImagesQueryOptions,
+  restoreSheetArchive,
   subjectQueryOptions,
 } from '@/src/services/queries';
 import { withAccount } from '@/src/services/accounts';
-import type { AuthSession, ExamResult, SubjectDetail } from '@/src/domain/models';
+import {
+  ProviderError,
+  type AuthSession,
+  type ExamResult,
+  type SubjectDetail,
+} from '@/src/domain/models';
 import type { ScoreProvider } from '@/src/providers/types';
 
 jest.mock('@/src/services/accounts', () => ({ withAccount: jest.fn() }));
@@ -20,6 +28,90 @@ const result: ExamResult = {
   examName: '虚构考试',
   subjects: [{ id: 'chem', subject: '化学' }],
 };
+
+it('binds an archive write to the original account revision and does not replay session-expired writes', async () => {
+  const cause = new ProviderError('SESSION_EXPIRED', '虚构会话失效');
+  const send = jest.fn().mockRejectedValueOnce(cause).mockResolvedValue(undefined);
+  const provider = { restoreSheetArchive: send } as unknown as ScoreProvider;
+  jest.mocked(withAccount).mockImplementation(async (_id, operation) => {
+    try {
+      return await operation(provider, session);
+    } catch (error) {
+      if (!(error instanceof ProviderError) || error.code !== 'SESSION_EXPIRED') throw error;
+      return operation(provider, session);
+    }
+  });
+  await expect(
+    restoreSheetArchive({
+      accountId: 'account',
+      revision: 'r1',
+      examId: 'exam',
+      subjectId: 'chem',
+    }),
+  ).rejects.toBe(cause);
+  expect(withAccount).toHaveBeenLastCalledWith('account', expect.any(Function), undefined, 'r1');
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send).toHaveBeenCalledWith(session, 'exam', 'chem', { signal: undefined });
+});
+
+it('复用已解析的默认报告，同时隔离其他报告和账号版本', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { staleTime: 60_000, retry: false } },
+  });
+  const getExamResult = jest.fn<
+    ReturnType<ScoreProvider['getExamResult']>,
+    Parameters<ScoreProvider['getExamResult']>
+  >(async (_session, _examId, options) => ({
+    ...result,
+    resolvedReportId: options?.reportId ?? 'primary',
+  }));
+  const provider = { getExamResult } as unknown as ScoreProvider;
+  jest
+    .mocked(withAccount)
+    .mockImplementation(async (_id, operation) => operation(provider, session));
+  try {
+    await client.fetchQuery(examResultQueryOptions('account', 'r1', 'exam'));
+    const detail = await client.fetchQuery(
+      subjectQueryOptions(client, 'account', 'r1', 'exam', 'chem', undefined, 'primary'),
+    );
+    expect(detail.subjectId).toBe('chem');
+    expect(getExamResult).toHaveBeenCalledTimes(1);
+    await client.fetchQuery(examResultQueryOptions('account', 'r1', 'exam', 'other'));
+    await client.fetchQuery(examResultQueryOptions('account', 'r2', 'exam', 'primary'));
+    expect(getExamResult.mock.calls.map(([, , options]) => options?.reportId)).toEqual([
+      undefined,
+      'other',
+      'primary',
+    ]);
+  } finally {
+    client.clear();
+  }
+});
+
+it('默认报告到达时保留期间已完成的显式报告查询', async () => {
+  const client = new QueryClient();
+  let finishDefault!: (value: ExamResult) => void;
+  const pending = new Promise<ExamResult>((resolve) => {
+    finishDefault = resolve;
+  });
+  const explicitResult = { ...result, totalScore: 89, resolvedReportId: 'primary' };
+  const getExamResult: ScoreProvider['getExamResult'] = async (_session, _examId, options) =>
+    options?.reportId ? explicitResult : pending;
+  const provider = { getExamResult } as ScoreProvider;
+  jest
+    .mocked(withAccount)
+    .mockImplementation(async (_id, operation) => operation(provider, session));
+  try {
+    const defaultRequest = client.fetchQuery(examResultQueryOptions('account', 'r1', 'exam'));
+    const explicit = examResultQueryOptions('account', 'r1', 'exam', 'primary');
+    await client.fetchQuery(explicit);
+    finishDefault({ ...explicitResult, totalScore: 85 });
+    await defaultRequest;
+    expect(client.getQueryData(explicit.queryKey)).toEqual(explicitResult);
+  } finally {
+    client.clear();
+  }
+});
 
 it('无独立单科接口时把赋分及原始分传递至科目详情', async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -75,8 +167,51 @@ it.each([false, true])(
         await client.fetchQuery(answerSheetsQueryOptions(client, 'account', 'r1', 'exam', 'chem')),
       ).toEqual(sheets);
       expect(getAnswerSheets).toHaveBeenCalledTimes(cached ? 0 : 1);
+      if (!cached)
+        expect(getAnswerSheets).toHaveBeenCalledWith(
+          session,
+          'exam',
+          'chem',
+          result,
+          expect.any(Object),
+        );
     } finally {
       client.clear();
     }
   },
 );
+
+it('在冷缓存中保留 Provider 的科目归属核验，不依赖全科查询成功', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const sheets = [{ subject: '化学', subjectId: 'chem', url: 'https://example.invalid/paper.png' }];
+  const verifyPaper = jest.fn(async () => sheets);
+  const getExamResult = jest.fn(async () => {
+    throw new Error('虚构总览接口故障');
+  });
+  const provider = {
+    getExamResult,
+    verifyPaper,
+    async getPaperImages(
+      this: { verifyPaper: typeof verifyPaper },
+      _session: AuthSession,
+      _examId: string,
+      _subjectId: string,
+      cachedResult?: ExamResult,
+    ) {
+      expect(cachedResult).toBeUndefined();
+      return this.verifyPaper();
+    },
+  } as unknown as ScoreProvider;
+  jest
+    .mocked(withAccount)
+    .mockImplementation(async (_id, operation) => operation(provider, session));
+  try {
+    await expect(
+      client.fetchQuery(paperImagesQueryOptions(client, 'account', 'r1', 'exam', 'chem')),
+    ).resolves.toEqual(sheets);
+    expect(verifyPaper).toHaveBeenCalledTimes(1);
+    expect(getExamResult).not.toHaveBeenCalled();
+  } finally {
+    client.clear();
+  }
+});

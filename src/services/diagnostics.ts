@@ -5,13 +5,14 @@ type Diagnostic = {
   status?: number;
   outcome: string;
   code?: number;
+  method?: string;
   credentials?: string;
   android?: string;
   chrome?: string;
   source?: 'provider' | 'webview';
   detail?: string;
   request?: { url: string; method: string; headers: Record<string, string>; body?: string };
-  response?: { status?: number; headers?: Record<string, string>; body?: string };
+  response?: { status?: number; headers: Record<string, string>; body?: string };
 };
 const events: Diagnostic[] = [];
 let debugMode = false;
@@ -21,20 +22,24 @@ export function setDiagnosticDebugMode(enabled: boolean): void {
 export function debugModeEnabled(): boolean {
   return debugMode;
 }
-export function diagnosticEndpoint(url: string): string | undefined {
+export function diagnosticEndpoint(url: string): string {
   try {
     const target = new URL(url);
+    if (target.protocol !== 'https:' && target.protocol !== 'http:') return 'net/other';
     if (target.hostname === 'hfs-be.yunxiao.com') {
       const routes: Record<string, string> = {
         '/v2/users/sessions': 'login',
+        '/v2/users/shengya-token': 'shengya-token',
         '/v2/user-center/user-snapshot': 'profile',
+        '/v2/config/school/hidden-config': 'hidden-config',
+        '/v2/practices/weak-knowledges': 'weak-knowledges',
         '/v4/exam/archives': 'archives',
         '/v4/exam/home-page': 'home-page',
       };
       const route =
         routes[target.pathname] ??
-        (/^\/v[34]\/exam\//.test(target.pathname) ? 'exam-detail' : undefined);
-      return route ? `hfs/${route}` : undefined;
+        (/^\/v[34]\/exam\//.test(target.pathname) ? 'exam-detail' : 'other');
+      return `hfs/${route}`;
     }
     if (target.hostname === 'www.bfzks.com' || target.hostname === 'bfzks.xueqingroom.cn') {
       const route =
@@ -51,24 +56,43 @@ export function diagnosticEndpoint(url: string): string | undefined {
                   : 'other';
       return `${target.protocol}//${target.hostname}/${route}`;
     }
+    if (target.hostname === 'www.zhixue.com' || target.hostname === 'ali-bg.zhixue.com') {
+      const path = target.pathname;
+      if (path === '/zxbReport/report/getPaperAnalysis') return 'zhixue/paper-analysis';
+      if (path.startsWith('/api-parentReport/fileCommon/')) return 'zhixue/archive';
+      if (path.startsWith('/routingconfig/')) return 'zhixue/routing';
+      if (/^\/(?:api-parentReport|zxbReport|zhixuebao)\/report\//.test(path))
+        return 'zhixue/report';
+      return 'zhixue/other';
+    }
+    // Dynamic paths can contain credentials, identifiers or a signed image URL.
+    return target.hostname ? `net/${target.hostname}` : 'net/other';
   } catch {
-    /* URL 不合法时不记录。 */
+    return 'net/other';
   }
-  return undefined;
 }
 export function recordDiagnostic(event: Diagnostic): void {
   if (!debugModeEnabled()) return;
   events.push(event);
 }
 
-/** 未列入白名单的页面请求：保留主机与路径（不含查询串），便于确认被风控命中的具体端点。 */
-function describeNetUrl(url: string): string {
-  try {
-    const target = new URL(url);
-    return `net/${target.hostname}${target.pathname}`;
-  } catch {
-    return 'net/other';
-  }
+export function diagnosticMethod(value: unknown): string {
+  if (value == null) return 'GET';
+  const method = typeof value === 'string' ? value.toUpperCase() : '';
+  return /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(method) ? method : 'OTHER';
+}
+
+export function diagnosticBrowser(ua: string): Pick<Diagnostic, 'android' | 'chrome'> {
+  return {
+    android: /Android ([\d.]{1,24})/.exec(ua)?.[1],
+    chrome: /Chrome\/([\d.]{1,24})/.exec(ua)?.[1],
+  };
+}
+
+export function diagnosticVirtualState(value: unknown): string {
+  if (value == null) return 'none';
+  if (value === 2 || value === '2') return `2(${typeof value})`;
+  return 'other';
 }
 export function diagnosticSnapshot(): Diagnostic[] {
   return events.map((event) => ({ ...event }));
@@ -82,6 +106,7 @@ export function clearDiagnostics(): void {
  * 只接收注入脚本约定的字段（桥接调用、请求路径与状态码、错误类型名），其余一律丢弃。
  */
 export function recordWebViewMessage(raw: string): string | undefined {
+  if (!debugModeEnabled() && raw.length > 2048) return undefined;
   let message: Record<string, unknown>;
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -91,50 +116,37 @@ export function recordWebViewMessage(raw: string): string | undefined {
     return undefined;
   }
   const kind = message.kind;
+  if (kind !== 'debug-net' && raw.length > 2048) return undefined;
   const at = new Date().toISOString();
-  if (kind === 'debug-net' && typeof message.endpoint === 'string') {
-    const request =
-      typeof message.request === 'object' && message.request !== null
-        ? (message.request as Record<string, unknown>)
-        : {};
-    const response =
-      typeof message.response === 'object' && message.response !== null
-        ? (message.response as Record<string, unknown>)
-        : {};
-    const headers =
-      typeof request.headers === 'object' && request.headers !== null
-        ? (request.headers as Record<string, string>)
-        : {};
-    const responseHeaders =
-      typeof response.headers === 'object' && response.headers !== null
-        ? (response.headers as Record<string, string>)
-        : {};
+  if (debugModeEnabled() && kind === 'debug-net' && typeof message.endpoint === 'string') {
+    const request = diagnosticObject(message.request);
+    const response = diagnosticObject(message.response);
+    const url = typeof request.url === 'string' ? request.url : message.endpoint;
+    const method = typeof request.method === 'string' ? request.method : 'GET';
+    const status = typeof response.status === 'number' ? response.status : undefined;
     recordDiagnostic({
       at,
       source: 'webview',
       endpoint: message.endpoint,
       outcome: 'debug-response',
-      status: typeof response.status === 'number' ? response.status : undefined,
+      status,
       request: {
-        url: String(request.url ?? message.endpoint),
-        method: String(request.method ?? 'GET'),
-        headers,
-        ...(request.body !== undefined ? { body: String(request.body) } : {}),
+        url,
+        method,
+        headers: diagnosticHeaders(request.headers),
+        body: typeof request.body === 'string' ? request.body : undefined,
       },
       response: {
-        status: typeof response.status === 'number' ? response.status : undefined,
-        headers: responseHeaders,
-        ...(response.body !== undefined ? { body: String(response.body) } : {}),
+        status,
+        headers: diagnosticHeaders(response.headers),
+        body: typeof response.body === 'string' ? response.body : undefined,
       },
     });
-    return `调试请求 ${String(request.method ?? 'GET')} ${String(request.url ?? message.endpoint)}`;
+    return `调试请求 ${method} ${url}`;
   }
-  if (kind === 'bridge' && typeof message.name === 'string') {
+  if (kind === 'bridge' && message.name === 'getUserInfo') {
     const linked = message.hasLinkedStudent === true ? 'yes' : 'no';
-    const isVirtual =
-      message.isVirtual === undefined || message.isVirtual === null
-        ? 'none'
-        : `${String(message.isVirtual)}(${String(message.isVirtualType)})`;
+    const isVirtual = diagnosticVirtualState(message.isVirtual);
     const detail = `linked=${linked} isVirtual=${isVirtual}`;
     recordDiagnostic({
       at,
@@ -146,28 +158,29 @@ export function recordWebViewMessage(raw: string): string | undefined {
     return `webview/${message.name} ${detail}`;
   }
   if (kind === 'env' && typeof message.ua === 'string') {
-    const ua = message.ua.slice(0, 200);
+    const metadata = diagnosticBrowser(message.ua);
     recordDiagnostic({
       at,
       source: 'webview',
       endpoint: 'webview/env',
       outcome: 'env',
-      detail: ua,
+      ...metadata,
     });
-    return `页面 UA: ${ua}`;
+    return `页面环境 Android=${metadata.android ?? '?'} Chrome=${metadata.chrome ?? '?'}`;
   }
   if (kind === 'net' && typeof message.endpoint === 'string') {
-    const label = message.endpoint.startsWith('http')
-      ? (diagnosticEndpoint(message.endpoint) ?? describeNetUrl(message.endpoint))
-      : describeNetUrl(message.endpoint);
-    const status = typeof message.status === 'number' ? message.status : undefined;
-    const code = typeof message.code === 'number' ? message.code : undefined;
-    const risk = message.risk === true;
-    const headers =
-      typeof message.headers === 'string' && message.headers
-        ? message.headers.slice(0, 200)
+    const label = diagnosticEndpoint(message.endpoint);
+    const status =
+      typeof message.status === 'number' && Number.isInteger(message.status)
+        ? message.status
         : undefined;
-    const summary = `${message.method ?? 'GET'} ${label} status=${status ?? '?'}${code !== undefined ? ` code=${code}` : ''}${risk ? ' 风控' : ''}`;
+    const code =
+      typeof message.code === 'number' && Number.isSafeInteger(message.code)
+        ? message.code
+        : undefined;
+    const method = diagnosticMethod(message.method);
+    const risk = message.risk === true;
+    const summary = `${method} ${label} status=${status ?? '?'}${code !== undefined ? ` code=${code}` : ''}${risk ? ' 风控' : ''}`;
     recordDiagnostic({
       at,
       source: 'webview',
@@ -179,19 +192,38 @@ export function recordWebViewMessage(raw: string): string | undefined {
           : 'http-fail',
       status,
       code,
-      detail: headers ? `${summary} [头名: ${headers}]` : summary,
+      method,
     });
     return summary;
   }
   if (kind === 'error' && typeof message.name === 'string') {
+    const name = /^(?:TypeError|SyntaxError|ReferenceError|RangeError|UnhandledRejection)$/.test(
+      message.name,
+    )
+      ? message.name
+      : 'Error';
     recordDiagnostic({
       at,
       source: 'webview',
       endpoint: 'webview/page-error',
       outcome: 'page-error',
-      detail: message.name,
+      detail: name,
     });
-    return `页面错误 ${message.name}`;
+    return `页面错误 ${name}`;
   }
   return undefined;
+}
+
+function diagnosticObject(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function diagnosticHeaders(value: unknown): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(diagnosticObject(value)).filter(
+      (entry): entry is [string, string] => typeof entry[1] === 'string',
+    ),
+  );
 }

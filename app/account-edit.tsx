@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocalSearchParams, router } from 'expo-router';
 import { useWindowDimensions, View } from 'react-native';
 import { Button, Menu, Text, TextInput } from 'react-native-paper';
@@ -9,6 +9,7 @@ import { authenticateAccount } from '@/src/services/accounts';
 import { prepareWebLoginCredentials } from '@/src/services/web-login-draft';
 import { providerRegistry } from '@/src/providers/registry';
 import type { ScoreProviderMetadata } from '@/src/providers/types';
+import { radius } from '@/src/theme';
 import { Screen, Header, Body, Card, LoadingState, backOrHome } from '@/src/ui';
 
 function providerSelectionName(metadata: ScoreProviderMetadata) {
@@ -17,6 +18,10 @@ function providerSelectionName(metadata: ScoreProviderMetadata) {
 
 export default function AccountEdit() {
   const { id } = useLocalSearchParams<{ id?: string }>();
+  return <AccountForm key={id ?? ''} id={id} />;
+}
+
+function AccountForm({ id }: { id?: string }) {
   const { saveAccount } = useAccounts();
   // 菜单与锚点按钮同宽（Body 16 + Card 内容边距 16，左右各 32），才能完整盖住下方的 Token 按钮。
   const { width: screenWidth } = useWindowDimensions();
@@ -30,6 +35,8 @@ export default function AccountEdit() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [providerMenu, setProviderMenu] = useState(false);
+  const [expectedRevision, setExpectedRevision] = useState<string>();
+  const submission = useRef<AbortController | null>(null);
   const [savedPasswordIdentity, setSavedPasswordIdentity] = useState<{
     providerId: string;
     login: string;
@@ -51,14 +58,27 @@ export default function AccountEdit() {
   const canSubmit =
     !loading &&
     !busy &&
+    (!id || !!expectedRevision) &&
     (tokenMode ? !!token.trim() : !!login.trim() && (!showPasswordInput || !!password.length));
+  useEffect(
+    () => () => {
+      submission.current?.abort();
+      submission.current = null;
+    },
+    [],
+  );
   useEffect(() => {
     if (!id) return;
     let alive = true;
     void accountStorage
       .load(id)
       .then((account) => {
-        if (!alive || !account) return;
+        if (!alive) return;
+        if (!account) {
+          setError('账号已删除，请返回设置');
+          return;
+        }
+        setExpectedRevision(account.revision);
         setLabel(account.label);
         setLogin(account.login);
         setLoginMethod(account.loginMethod);
@@ -71,6 +91,9 @@ export default function AccountEdit() {
             (!account.password &&
               !!providerRegistry.get(account.providerId)?.authenticateWithToken),
         );
+      })
+      .catch(() => {
+        if (alive) setError('无法读取本地账号，请重新打开编辑页');
       })
       .finally(() => {
         if (alive) setLoading(false);
@@ -86,12 +109,18 @@ export default function AccountEdit() {
     setError('');
   }
   async function submit() {
-    if (!canSubmit) return;
+    if (!canSubmit || submission.current) return;
+    const controller = new AbortController();
+    submission.current = controller;
+    const isActive = () => !controller.signal.aborted;
     setBusy(true);
     setError('');
     try {
       if (selectedProvider?.webLogin) {
         const previous = canReusePassword && id ? await accountStorage.load(id) : null;
+        if (!isActive()) return;
+        if (canReusePassword && previous?.revision !== expectedRevision)
+          throw new ProviderError('RESTRICTED', '账号已变更，请重新打开编辑页');
         const currentPassword = password || previous?.password;
         if (!currentPassword) throw new ProviderError('INVALID_CREDENTIALS', '请输入密码');
         const draft = prepareWebLoginCredentials(providerId, {
@@ -104,34 +133,45 @@ export default function AccountEdit() {
         });
         return;
       }
-      let account;
+      const input = {
+        id,
+        ...(expectedRevision === undefined ? {} : { expectedRevision }),
+        label,
+        login,
+        providerId,
+        password,
+        loginMethod: loginMethod ?? selectedProvider?.passwordLoginMethods?.[0]?.id,
+        token: tokenMode ? token : undefined,
+      };
       try {
-        account = await authenticateAccount({
-          id,
-          label,
-          login,
-          providerId,
-          password,
-          loginMethod: loginMethod ?? selectedProvider?.passwordLoginMethods?.[0]?.id,
-          token: tokenMode ? token : undefined,
-        });
-      } catch (failure) {
-        setError(
-          failure instanceof ProviderError ? failure.message : '登录未完成，请检查网络后重试',
+        await authenticateAccount(
+          input,
+          async (account, previous, canSave) => {
+            try {
+              await saveAccount(account, previous, canSave);
+            } catch (failure) {
+              if (failure instanceof ProviderError) throw failure;
+              throw new ProviderError('UNKNOWN', '登录成功，但设备安全存储失败，请稍后重试');
+            }
+          },
+          controller.signal,
         );
+      } catch (failure) {
+        if (isActive())
+          setError(
+            failure instanceof ProviderError ? failure.message : '登录未完成，请检查网络后重试',
+          );
         return;
       }
-      try {
-        await saveAccount(account);
-      } catch {
-        setError('登录成功，但设备安全存储失败，请稍后重试');
-        return;
-      }
-      backOrHome();
+      if (isActive()) backOrHome();
     } catch (failure) {
-      setError(failure instanceof ProviderError ? failure.message : '无法开始登录，请重试');
+      if (isActive())
+        setError(failure instanceof ProviderError ? failure.message : '无法开始登录，请重试');
     } finally {
-      setBusy(false);
+      if (submission.current === controller) {
+        submission.current = null;
+        setBusy(false);
+      }
     }
   }
   return (
@@ -142,7 +182,9 @@ export default function AccountEdit() {
           <LoadingState label="正在读取账号…" />
         ) : (
           <Card>
-            <Text variant="titleMedium">阅卷平台</Text>
+            <Text variant="titleMedium" style={{ fontWeight: '700' }}>
+              阅卷平台
+            </Text>
             <Menu
               visible={providerMenu}
               onDismiss={() => setProviderMenu(false)}
@@ -155,7 +197,7 @@ export default function AccountEdit() {
                   icon="chevron-down"
                   disabled={busy}
                   onPress={() => setProviderMenu(true)}
-                  style={{ width: '100%' }}
+                  style={{ width: '100%', borderRadius: radius.md }}
                   contentStyle={{ flexDirection: 'row-reverse', justifyContent: 'space-between' }}
                 >
                   {providerName}
@@ -183,7 +225,9 @@ export default function AccountEdit() {
             <>
               {!tokenMode && selectedProvider?.passwordLoginMethods && (
                 <View style={{ gap: 8 }}>
-                  <Text variant="titleMedium">登录方式</Text>
+                  <Text variant="titleMedium" style={{ fontWeight: '700' }}>
+                    登录方式
+                  </Text>
                   <View style={{ flexDirection: 'row', gap: 8 }}>
                     {selectedProvider.passwordLoginMethods.map((method) => {
                       const selected =
@@ -199,7 +243,7 @@ export default function AccountEdit() {
                             setLoginMethod(method.id);
                             setError('');
                           }}
-                          style={{ flex: 1 }}
+                          style={{ flex: 1, borderRadius: radius.md }}
                         >
                           {method.label}
                         </Button>
@@ -308,7 +352,7 @@ export default function AccountEdit() {
                   </Button>
                 </View>
               )}
-              <Text>
+              <Text variant="bodySmall" style={{ opacity: 0.72, lineHeight: 18 }}>
                 {selectedProvider?.webLogin
                   ? '账号密码用于自动填充官方登录页面，由你手动提交登录并完成验证。确认保存账号后，凭据保存在设备安全存储中。'
                   : tokenMode
@@ -318,6 +362,7 @@ export default function AccountEdit() {
               {error ? <Text accessibilityRole="alert">{error}</Text> : null}
               <Button
                 mode="contained"
+                style={{ borderRadius: radius.md }}
                 loading={busy}
                 disabled={!canSubmit}
                 onPress={() => void submit()}

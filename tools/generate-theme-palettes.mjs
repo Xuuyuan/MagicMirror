@@ -36,9 +36,9 @@ function scheme(seed, dark) {
       onTertiary: hex(tertiary, 100),
       tertiaryContainer: hex(tertiary, 90),
       onTertiaryContainer: hex(tertiary, 10),
-      background: hex(neutral, 99),
+      background: hex(neutral, 96),
       onBackground: hex(neutral, 10),
-      surface: hex(neutral, 99),
+      surface: hex(neutral, 100),
       onSurface: hex(neutral, 10),
       surfaceVariant: hex(neutralVariant, 90),
       onSurfaceVariant: hex(neutralVariant, 30),
@@ -47,6 +47,14 @@ function scheme(seed, dark) {
       inverseSurface: hex(neutral, 20),
       inverseOnSurface: hex(neutral, 95),
       inversePrimary: hex(primary, 80),
+      elevation: {
+        level0: 'transparent',
+        level1: hex(neutral, 95),
+        level2: hex(neutral, 93),
+        level3: hex(neutral, 91),
+        level4: hex(neutral, 90),
+        level5: hex(neutral, 88),
+      },
     };
   }
   return {
@@ -62,9 +70,9 @@ function scheme(seed, dark) {
     onTertiary: hex(tertiary, 20),
     tertiaryContainer: hex(tertiary, 30),
     onTertiaryContainer: hex(tertiary, 90),
-    background: hex(neutral, 10),
+    background: hex(neutral, 7),
     onBackground: hex(neutral, 90),
-    surface: hex(neutral, 10),
+    surface: hex(neutral, 12),
     onSurface: hex(neutral, 90),
     surfaceVariant: hex(neutralVariant, 30),
     onSurfaceVariant: hex(neutralVariant, 80),
@@ -73,6 +81,14 @@ function scheme(seed, dark) {
     inverseSurface: hex(neutral, 90),
     inverseOnSurface: hex(neutral, 10),
     inversePrimary: hex(primary, 40),
+    elevation: {
+      level0: 'transparent',
+      level1: hex(neutral, 15),
+      level2: hex(neutral, 17),
+      level3: hex(neutral, 19),
+      level4: hex(neutral, 21),
+      level5: hex(neutral, 23),
+    },
   };
 }
 
@@ -99,6 +115,14 @@ export interface PaletteScheme {
   surfaceVariant: string; onSurfaceVariant: string;
   outline: string; outlineVariant: string;
   inverseSurface: string; inverseOnSurface: string; inversePrimary: string;
+  elevation: {
+    level0: string;
+    level1: string;
+    level2: string;
+    level3: string;
+    level4: string;
+    level5: string;
+  };
 }
 
 export const presetPalettes: Record<string, { light: PaletteScheme; dark: PaletteScheme }> = {

@@ -9,7 +9,7 @@ const session = {
 const page =
   '<input id="hncSign" value="SIGN"/><h1>《虚构考试测评报告》</h1><select id="ddlClass"><option value="12">虚构班级</option></select><ul><li id="li123"><a>语文</a></li><li id="li124" class="absent"><a>历史</a></li></ul>';
 
-function mockOfficialService(overrides: Record<string, unknown> = {}) {
+function mockOfficialService(overrides: Record<string, unknown> = {}, reportHtml = () => page) {
   return jest.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
     const url = String(input);
     const action = /\/api\/single\/([^/]+)/.exec(url)?.[1];
@@ -86,7 +86,7 @@ function mockOfficialService(overrides: Record<string, unknown> = {}) {
       getOSS_CutPaper: { errCode: 0, url: 'data:image/jpg;base64,/9j/2Q==' },
       ...overrides,
     };
-    const body = action ? (data[action] ?? { ErrCount: 9 }) : page;
+    const body = action ? (data[action] ?? { ErrCount: 9 }) : reportHtml();
     return {
       status: 200,
       headers: new Headers(),
@@ -129,6 +129,9 @@ it('enables extended reports on the registered Ruiya provider without changing i
     ]),
   );
   expect(detail.reportSections?.some((section) => section.id === 'question-rates')).toBe(true);
+  expect(
+    fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/getscorelines/SIGN/123')),
+  ).toHaveLength(1);
   expect(detail.chapterAnalysis?.[0].values['基准甲基准']).toBe('4');
   expect(detail.abilityScoreAnalysis).toBeUndefined();
   expect(
@@ -148,6 +151,58 @@ it('enables extended reports on the registered Ruiya provider without changing i
     expect(init?.credentials).toBe('omit');
     expect(init?.headers).toMatchObject({ Cookie: 'ASP.NET_SessionId=fictional' });
   }
+});
+
+it.each(['试卷', '报告签名', '会话'])('重新读取来源变更后的满分（%s）', async (change) => {
+  let html = page;
+  const fetchMock = mockOfficialService({}, () => html);
+  const result = await ruiyaProvider.getExamResult(session, 'REPORT');
+  if (change === '试卷') html = page.replace('li123', 'li456');
+  if (change === '报告签名') html = page.replace('value="SIGN"', 'value="OTHER-SIGN"');
+  const nextSession = change === '会话' ? { ...session, accessToken: 'other-fictional' } : session;
+  fetchMock.mockClear();
+
+  const detail = await ruiyaProvider.getSubjectDetail!(nextSession, 'REPORT', '1', result);
+  expect(detail.maxScore).toBe(6);
+  const requests = fetchMock.mock.calls.map(([url]) => String(url));
+  const paper = change === '试卷' ? '456' : '123';
+  const sign = change === '报告签名' ? 'OTHER-SIGN' : 'SIGN';
+  expect(requests.filter((url) => url.endsWith(`/getscorelines/${sign}/${paper}`))).toHaveLength(1);
+});
+
+it('does not reuse a cached maximum when the current subject only permits grades', async () => {
+  const fetchMock = mockOfficialService();
+  const result = await ruiyaProvider.getExamResult(session, 'REPORT');
+  expect(result.subjects[0].maxScore).toBe(6);
+  const transport = fetchMock.getMockImplementation()!;
+  fetchMock
+    .mockClear()
+    .mockImplementation(async (input, init) =>
+      String(input).includes('/tsubsByGroup/')
+        ? new Response(JSON.stringify({ scoreShow: 2, tSubList: [{ id: 1, mScore: 5 }] }))
+        : transport(input, init),
+    );
+  const detail = await ruiyaProvider.getSubjectDetail!(session, 'REPORT', '1', result);
+  expect(detail.maxScore).toBeUndefined();
+  expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/getscorelines/'))).toBe(false);
+});
+
+it('reads the paper maximum again when the current score visibility is unknown', async () => {
+  const fetchMock = mockOfficialService();
+  const result = await ruiyaProvider.getExamResult(session, 'REPORT');
+  const transport = fetchMock.getMockImplementation()!;
+  fetchMock
+    .mockClear()
+    .mockImplementation(async (input, init) =>
+      String(input).includes('/sortByGroup/')
+        ? new Response(JSON.stringify({ ErrCount: 0 }))
+        : transport(input, init),
+    );
+  const detail = await ruiyaProvider.getSubjectDetail!(session, 'REPORT', '1', result);
+  expect(detail.maxScore).toBe(6);
+  expect(
+    fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/getscorelines/SIGN/123')),
+  ).toHaveLength(1);
 });
 
 it('keeps Ruiya scores available when an optional analysis response is malformed', async () => {

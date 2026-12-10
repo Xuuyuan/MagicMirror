@@ -7,6 +7,7 @@ import {
   type SheetArchiveState,
   type SubjectScore,
 } from '../domain/models';
+import { debugModeEnabled, diagnosticEndpoint, recordDiagnostic } from '../services/diagnostics';
 import { requestWithTimeout, throwIfAborted, type FetchTransport } from '../services/http';
 import {
   base64ToBytes,
@@ -31,8 +32,7 @@ import {
   readControls,
   v25Controls,
   v25Sections,
-  v25Questions,
-  v25AverageScore,
+  v25QuestionReport,
   v25ObjectAnswers,
   normalizeV25Sheet,
   type ZhixueReportPlan,
@@ -141,6 +141,7 @@ const archiveRestoreStatusSchema = z
   .nullish();
 type Year = z.infer<typeof yearSchema>;
 type Cursor = { pageIndex: number; actualPosition: number; ended?: boolean };
+type ExamRoute = () => Promise<string>;
 
 function parse<T>(schema: z.ZodType<T>, value: unknown, label: string): T {
   return parseValidated(schema, value, `智学网${label}格式已变化，请稍后重试`);
@@ -273,6 +274,14 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
       return routed.data.data;
     }
     const body = parse(envelopeSchema, raw, '响应');
+    if (body.errorCode !== 0 && debugModeEnabled())
+      recordDiagnostic({
+        at: new Date().toISOString(),
+        endpoint: diagnosticEndpoint(origin + path),
+        source: 'provider',
+        outcome: 'business-error',
+        code: body.errorCode,
+      });
     if (body.errorCode === 3001)
       throw new ProviderError('SESSION_EXPIRED', '智学网登录已失效，请重新官方网页登录');
     if (body.errorCode === 1111) throw new ProviderError('RESTRICTED', '智学网暂未开放此报告');
@@ -406,6 +415,96 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
     );
     return zhixueOfficialHost(route.host);
   }
+  async function loadReportMain(
+    session: AuthSession,
+    exam: z.infer<typeof examContextSchema>,
+    options?: ProviderRequestOptions,
+    route?: ExamRoute,
+  ) {
+    const host = await (route?.() ?? examHost(session, exam.examId, options));
+    const modern = modernRequest(session, options);
+    const plan = await resolveReportPlan(
+      modern,
+      (path, params) => request(host, path, session.accessToken, params, options),
+      exam.examId,
+    );
+    const main = parse(
+      resultSchema,
+      plan.version === 'v25'
+        ? await modern('exam/getReportMain', { examId: exam.examId })
+        : await request(
+            host,
+            '/zhixuebao/report/exam/getReportMain',
+            session.accessToken,
+            { examId: exam.examId },
+            options,
+          ),
+      '主报告',
+    );
+    if (plan.version === 'v25') main.paperList.forEach((p) => parse(v25Controls, p, '科目权限'));
+    return { host, plan, main };
+  }
+  function reportVisibility(plan: ZhixueReportPlan) {
+    const legacy = plan.version === 'legacy';
+    const hasMain = plan.modules.includes('completeReportMain_v2025');
+    return {
+      canScore: legacy || (hasMain && plan.permissions.showScoreFlag),
+      canLevel: legacy || (hasMain && plan.permissions.showLevelFlag),
+    };
+  }
+  function reportSubject(
+    paper: z.infer<typeof subjectSchema>,
+    plan: ZhixueReportPlan,
+    { canScore, canLevel } = reportVisibility(plan),
+  ): SubjectScore {
+    const originalScore = number(paper.preAssignScore);
+    const score = number(paper.userScore);
+    const hasAssignScore =
+      paper.hasAssignScore && originalScore !== undefined && score !== undefined;
+    return {
+      id: paper.paperId,
+      subject: paper.subjectName,
+      score: canScore ? score : undefined,
+      maxScore: maxScore(paper),
+      grade: canLevel ? paper.userLevel || undefined : undefined,
+      ...(plan.version === 'v25' || paper.subjectCode || hasAssignScore
+        ? {
+            providerContext: {
+              ...(plan.version === 'v25'
+                ? {
+                    reportPlan: JSON.stringify(plan),
+                    hasStandardTrend: String(number(paper.tScore) !== undefined),
+                    setLevel: String(paper.setLevel),
+                    showDownloadOriginalPaper: String(paper.showDownloadOriginalPaper),
+                    showKnowledge: String(paper.showKnowledge),
+                  }
+                : {}),
+              ...(paper.subjectCode ? { subjectCode: paper.subjectCode } : {}),
+              ...(canScore && hasAssignScore
+                ? { originalScore: String(originalScore), scaledScore: String(score) }
+                : {}),
+            },
+          }
+        : {}),
+    };
+  }
+  async function verifyArchiveSubject(
+    session: AuthSession,
+    examId: string,
+    subjectId: string,
+    options?: ProviderRequestOptions,
+  ) {
+    const data = await verify(session, options);
+    const exam = decodeExam(examId, data.studentId);
+    const { plan, main } = await loadReportMain(session, exam, options);
+    await verify(session, options);
+    const matches = (paper: { paperId: string }) => paper.paperId === subjectId;
+    if (
+      !main.paperList.some(matches) &&
+      !(plan.version === 'v25' && main.absentPaperList?.some(matches))
+    )
+      throw new ProviderError('NOT_FOUND', '智学网未提供该科目');
+  }
   async function sheetSubject(
     session: AuthSession,
     examId: string,
@@ -415,22 +514,33 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
   ) {
     const data = await verify(session, options);
     const exam = decodeExam(examId, data.studentId);
-    const result =
-      cachedResult?.examId === examId
-        ? cachedResult
-        : await provider.getExamResult(session, examId, options);
-    const subject = result.subjects.find((item) => item.id === subjectId);
-    if (!subject) throw new ProviderError('NOT_FOUND', '智学网未提供该科目');
-    return { exam, subject };
+    let routedHost: Promise<string> | undefined;
+    const route = () => (routedHost ??= examHost(session, exam.examId, options));
+    if (cachedResult?.examId === examId) {
+      const subject = cachedResult.subjects.find((item) => item.id === subjectId);
+      if (!subject || subject.status === 'absent')
+        throw new ProviderError('NOT_FOUND', '智学网未提供该科目');
+      return { exam, subject, route };
+    }
+    const { plan, main } = await loadReportMain(session, exam, options, route);
+    await verify(session, options);
+    throwIfAborted(options?.signal);
+    const paper = main.paperList.find((item) => item.paperId === subjectId);
+    if (!paper) throw new ProviderError('NOT_FOUND', '智学网未提供该科目');
+    return { exam, subject: reportSubject(paper, plan), route };
   }
   async function checksheet(
     session: AuthSession,
     exam: z.infer<typeof examContextSchema>,
     paperId: string,
     options?: ProviderRequestOptions,
-    subject?: SubjectScore,
-    prepared?: Extract<ZhixueReportPlan, { version: 'v25' }>,
+    hints: {
+      subject?: SubjectScore;
+      prepared?: Extract<ZhixueReportPlan, { version: 'v25' }>;
+      route?: ExamRoute;
+    } = {},
   ) {
+    const { subject, prepared, route } = hints;
     const plan = subject && subjectPlan(subject);
     if (plan?.version === 'v25') {
       const config =
@@ -440,16 +550,15 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
         !readControls(subject?.providerContext).showDownloadOriginalPaper
       )
         throw new ProviderError('RESTRICTED', '智学网未开放本场考试的答题图像');
-      const raw = normalizeV25Sheet(
-        await modernRequest(session, options)('paper/getCheckSheet', {
-          examId: exam.examId,
-          paperId,
-        }),
-      );
+      const raw = await modernRequest(session, options)('paper/getCheckSheet', {
+        examId: exam.examId,
+        paperId,
+      });
       await verify(session, options);
-      return raw;
+      throwIfAborted(options?.signal);
+      return { raw, version: 'v25' as const };
     }
-    const host = await examHost(session, exam.examId, options);
+    const host = await (route?.() ?? examHost(session, exam.examId, options));
     const raw = await request(
       host,
       '/zhixuebao/report/checksheet/',
@@ -464,7 +573,7 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
     );
     await verify(session, options);
     throwIfAborted(options?.signal);
-    return raw;
+    return { raw, version: 'legacy' as const };
   }
   function archiveRequest(
     session: AuthSession,
@@ -488,7 +597,7 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
     session: AuthSession,
     exam: z.infer<typeof examContextSchema>,
     options?: ProviderRequestOptions,
-    host?: string,
+    host?: string | ExamRoute,
     subject?: SubjectScore,
     plan?: ZhixueReportPlan,
     controls?: { setLevel: boolean; grade?: string; subjectCount: number; standard?: boolean },
@@ -501,53 +610,65 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
           ? await paperReportPlan(modernRequest(session, options), plan, exam.examId)
           : plan);
       const fields = subject ? readControls(subject.providerContext) : controls;
-      const sections = await v25Sections(
-        modernRequest(session, options),
-        config,
-        {
-          examId: exam.examId,
-          paperId: subject?.id,
-          subjectCode: subject?.providerContext?.subjectCode,
-          start: exam.start,
-          end: exam.end,
-          setLevel: fields?.setLevel ?? false,
-          grade: subject?.grade ?? controls?.grade,
-          subjectCount: controls?.subjectCount ?? 0,
-          standard: subject
-            ? subject.providerContext?.hasStandardTrend === 'true'
-            : controls?.standard,
-        },
-        options?.signal,
-      );
       const oldCode = subject ? 'paperLevelTrend' : 'examLevelTrend';
-      if (
+      const loadLegacyTrend =
         config.modules.includes(oldCode) &&
-        (!config.permissions.showLevelFlag || !fields?.setLevel)
-      ) {
-        sections.unshift(
-          ...(await zhixueReportSections(
-            (path, params) =>
-              request(host ?? context(session).host, path, session.accessToken, params, options),
-            {
-              examId: exam.examId,
-              paperId: subject?.id,
-              subjectCode: subject?.providerContext?.subjectCode,
-              start: exam.start,
-              end: exam.end,
-              features: { trend: true, diagnosis: false, knowledge: false },
-            },
-            options?.signal,
-          )),
-        );
-      }
-      return sections;
+        (!config.permissions.showLevelFlag || !fields?.setLevel);
+      const [modern, legacy] = await Promise.allSettled([
+        v25Sections(
+          modernRequest(session, options),
+          config,
+          {
+            examId: exam.examId,
+            paperId: subject?.id,
+            subjectCode: subject?.providerContext?.subjectCode,
+            start: exam.start,
+            end: exam.end,
+            setLevel: fields?.setLevel ?? false,
+            grade: subject?.grade ?? controls?.grade,
+            subjectCount: controls?.subjectCount ?? 0,
+            standard: subject
+              ? subject.providerContext?.hasStandardTrend === 'true'
+              : controls?.standard,
+          },
+          options?.signal,
+        ),
+        loadLegacyTrend
+          ? zhixueReportSections(
+              (path, params) =>
+                request(
+                  typeof host === 'string' ? host : context(session).host,
+                  path,
+                  session.accessToken,
+                  params,
+                  options,
+                ),
+              {
+                examId: exam.examId,
+                paperId: subject?.id,
+                subjectCode: subject?.providerContext?.subjectCode,
+                start: exam.start,
+                end: exam.end,
+                features: { trend: true, diagnosis: false, knowledge: false },
+              },
+              options?.signal,
+            )
+          : [],
+      ]);
+      throwIfAborted(options?.signal);
+      if (modern.status === 'rejected') throw modern.reason;
+      if (legacy.status === 'rejected') throw legacy.reason;
+      return [...legacy.value, ...modern.value];
     }
     let route: Promise<string> | undefined;
     return zhixueReportSections(
       async (path, params) => {
         if (path === '/zhixuebao/report/common/rulesAndCopywriter')
           return request(www, path, session.accessToken, params, options);
-        const origin = host ?? (await (route ??= examHost(session, exam.examId, options)));
+        const origin =
+          typeof host === 'function'
+            ? await host()
+            : (host ?? (await (route ??= examHost(session, exam.examId, options))));
         return request(origin, path, session.accessToken, params, options);
       },
       {
@@ -739,68 +860,10 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
     async getExamResult(session, examId, options) {
       const data = await verify(session, options);
       const exam = decodeExam(examId, data.studentId);
-      const host = await examHost(session, exam.examId, options);
-      const plan = await resolveReportPlan(
-        modernRequest(session, options),
-        (path, params) => request(host, path, session.accessToken, params, options),
-        exam.examId,
-      );
-      const canScore =
-        plan.version === 'legacy' ||
-        (plan.modules.includes('completeReportMain_v2025') && plan.permissions.showScoreFlag);
-      const canLevel =
-        plan.version === 'legacy' ||
-        (plan.modules.includes('completeReportMain_v2025') && plan.permissions.showLevelFlag);
-      const main = parse(
-        resultSchema,
-        plan.version === 'v25'
-          ? await modernRequest(session, options)('exam/getReportMain', { examId: exam.examId })
-          : await request(
-              host,
-              '/zhixuebao/report/exam/getReportMain',
-              session.accessToken,
-              { examId: exam.examId },
-              options,
-            ),
-        '主报告',
-      );
-      if (plan.version === 'v25') main.paperList.forEach((p) => parse(v25Controls, p, '科目权限'));
-      const subjects: SubjectScore[] = main.paperList.map((paper) => ({
-        id: paper.paperId,
-        subject: paper.subjectName,
-        score: canScore ? number(paper.userScore) : undefined,
-        maxScore: maxScore(paper),
-        grade: canLevel ? paper.userLevel || undefined : undefined,
-        ...(plan.version === 'v25' ||
-        paper.subjectCode ||
-        (paper.hasAssignScore &&
-          number(paper.preAssignScore) !== undefined &&
-          number(paper.userScore) !== undefined)
-          ? {
-              providerContext: {
-                ...(plan.version === 'v25'
-                  ? {
-                      reportPlan: JSON.stringify(plan),
-                      hasStandardTrend: String(number(paper.tScore) !== undefined),
-                      setLevel: String(paper.setLevel),
-                      showDownloadOriginalPaper: String(paper.showDownloadOriginalPaper),
-                      showKnowledge: String(paper.showKnowledge),
-                    }
-                  : {}),
-                ...(paper.subjectCode ? { subjectCode: paper.subjectCode } : {}),
-                ...(canScore &&
-                paper.hasAssignScore &&
-                number(paper.preAssignScore) !== undefined &&
-                number(paper.userScore) !== undefined
-                  ? {
-                      originalScore: String(number(paper.preAssignScore)),
-                      scaledScore: String(number(paper.userScore)),
-                    }
-                  : {}),
-              },
-            }
-          : {}),
-      }));
+      const { host, plan, main } = await loadReportMain(session, exam, options);
+      const visibility = reportVisibility(plan);
+      const { canScore, canLevel } = visibility;
+      const subjects = main.paperList.map((paper) => reportSubject(paper, plan, visibility));
       if (plan.version === 'v25')
         for (const paper of main.absentPaperList ?? [])
           subjects.push({ id: paper.paperId, subject: paper.subjectName, status: 'absent' });
@@ -835,7 +898,7 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
       return result;
     },
     async getSubjectDetail(session, examId, subjectId, cachedResult, options) {
-      const { exam, subject } = await sheetSubject(
+      const { exam, subject, route } = await sheetSubject(
         session,
         examId,
         subjectId,
@@ -879,7 +942,11 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
             readControls(subject.providerContext).showDownloadOriginalPaper
           ) {
             try {
-              const sheetRaw = await checksheet(session, exam, subjectId, options, subject, config);
+              const { raw } = await checksheet(session, exam, subjectId, options, {
+                subject,
+                prepared: config,
+              });
+              const sheetRaw = normalizeV25Sheet(raw);
               sheetQuestions = zhixueQuestions(sheetRaw).questions;
               correctAnswers = v25ObjectAnswers(sheetRaw);
             } catch (error) {
@@ -895,11 +962,9 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
             examId: exam.examId,
             paperId: subjectId,
           });
-          averageScore = v25AverageScore(answerInfo);
-          questions = {
-            ...questions,
-            questions: v25Questions(answerInfo, sheetQuestions, correctAnswers),
-          };
+          const questionReport = v25QuestionReport(answerInfo, sheetQuestions, correctAnswers);
+          averageScore = questionReport.averageScore;
+          questions = { questions: questionReport.questions };
           if (
             readControls(subject.providerContext).showKnowledge &&
             readControls(subject.providerContext).showDownloadOriginalPaper &&
@@ -947,14 +1012,15 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
         };
       }
       const complete = async (parsed: ReturnType<typeof zhixueQuestions>) => {
-        const reportSections = await reports(session, exam, options, undefined, subject);
+        const reportSections = await reports(session, exam, options, route, subject);
         await verify(session, options);
         throwIfAborted(options?.signal);
         return { ...detail, ...parsed, reportSections };
       };
       let parsed: ReturnType<typeof zhixueQuestions>;
       try {
-        parsed = zhixueQuestions(await checksheet(session, exam, subjectId, options));
+        const { raw } = await checksheet(session, exam, subjectId, options, { route });
+        parsed = zhixueQuestions(raw);
       } catch (error) {
         if (!(error instanceof ProviderError) || !['NOT_FOUND', 'RESTRICTED'].includes(error.code))
           throw error;
@@ -984,23 +1050,23 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
       return complete(parsed);
     },
     async getAnswerSheets(session, examId, subjectId, cachedResult, options) {
-      const { exam, subject } = await sheetSubject(
+      const { exam, subject, route } = await sheetSubject(
         session,
         examId,
         subjectId,
         cachedResult,
         options,
       );
-      return zhixueSheets(
-        await checksheet(session, exam, subjectId, options, subject),
-        subjectId,
-        subject.subject,
-      );
+      const { raw, version } = await checksheet(session, exam, subjectId, options, {
+        subject,
+        route,
+      });
+      return zhixueSheets(raw, subjectId, subject.subject, version);
     },
     async getSheetArchiveState(session, examId, subjectId, options) {
       // Verify the student, exam ownership and that the paper belongs to this exam
       // before touching the platform's file archive endpoints.
-      await sheetSubject(session, examId, subjectId, undefined, options);
+      await verifyArchiveSubject(session, examId, subjectId, options);
       // The official report client treats anything except an explicit
       // canRestore=true as the deep archive tier.
       const permission = parse(
@@ -1025,21 +1091,25 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
       } satisfies SheetArchiveState;
     },
     async restoreSheetArchive(session, examId, subjectId, options) {
-      await sheetSubject(session, examId, subjectId, undefined, options);
+      await verifyArchiveSubject(session, examId, subjectId, options);
       // Write request: callers must only invoke this from an explicit user action.
       // Never replay it automatically, even for the official clock-calibration error.
       await archiveRequest(session, 'restoreArchiveImages', subjectId, options, false);
     },
     async getQuestionAnswerSheets(session, examId, subjectId, questionId, cachedResult, options) {
-      const { exam, subject } = await sheetSubject(
+      const { exam, subject, route } = await sheetSubject(
         session,
         examId,
         subjectId,
         cachedResult,
         options,
       );
+      const { raw, version } = await checksheet(session, exam, subjectId, options, {
+        subject,
+        route,
+      });
       const sheets = zhixueQuestionSheets(
-        await checksheet(session, exam, subjectId, options, subject),
+        version === 'v25' ? normalizeV25Sheet(raw) : raw,
         subjectId,
         subject.subject,
         questionId,

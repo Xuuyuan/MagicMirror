@@ -232,19 +232,21 @@ export async function v25Sections(
   },
   signal?: AbortSignal,
 ): Promise<ReportSection[]> {
-  const result: ReportSection[] = [];
-  const load = async (fn: () => Promise<ReportSection>) => {
+  throwIfAborted(signal);
+  const unavailableId = 'zhixue-v25-unavailable';
+  const work: Promise<ReportSection | undefined>[] = [];
+  const load = async (fn: () => Promise<ReportSection>): Promise<ReportSection | undefined> => {
     try {
-      result.push(await fn());
+      return await fn();
     } catch (error) {
       throwIfAborted(signal);
       if (!(error instanceof ProviderError) || error.code === 'SESSION_EXPIRED') throw error;
-      if (!['RESTRICTED', 'NOT_FOUND'].includes(error.code))
-        result.push({
-          id: 'zhixue-v25-unavailable-' + result.length,
-          title: '附加报告',
-          notes: ['附加报告暂时加载失败，可下拉刷新重试。'],
-        });
+      if (['RESTRICTED', 'NOT_FOUND'].includes(error.code)) return undefined;
+      return {
+        id: unavailableId,
+        title: '附加报告',
+        notes: ['附加报告暂时加载失败，可下拉刷新重试。'],
+      };
     }
   };
   if (
@@ -253,19 +255,21 @@ export async function v25Sections(
     plan.permissions.showLevelFlag &&
     plan.modules.includes(context.paperId ? 'paperLevelTrend_v2025' : 'examLevelTrend_v2025')
   )
-    await load(async () =>
-      v25Trend(
-        await request('exam/getLevelTrend', {
-          examId: context.examId,
-          paperId: context.paperId ?? '',
-          subjectCode: context.subjectCode ?? '00',
-          startSchoolYear: context.start,
-          endSchoolYear: context.end,
-          pageIndex: 1,
-          pageSize: 5,
-        }),
-        context.paperId ?? context.examId,
-        context.grade,
+    work.push(
+      load(async () =>
+        v25Trend(
+          await request('exam/getLevelTrend', {
+            examId: context.examId,
+            paperId: context.paperId ?? '',
+            subjectCode: context.subjectCode ?? '00',
+            startSchoolYear: context.start,
+            endSchoolYear: context.end,
+            pageIndex: 1,
+            pageSize: 5,
+          }),
+          context.paperId ?? context.examId,
+          context.grade,
+        ),
       ),
     );
   const hasTrend = plan.modules.includes(
@@ -281,11 +285,13 @@ export async function v25Sections(
     pageSize: 5,
   };
   if (hasTrend && context.standard)
-    await load(async () =>
-      v25MetricTrend(
-        await request('exam/getStandardTrend', metricParams),
-        'standard',
-        plan.permissions,
+    work.push(
+      load(async () =>
+        v25MetricTrend(
+          await request('exam/getStandardTrend', metricParams),
+          'standard',
+          plan.permissions,
+        ),
       ),
     );
   if (
@@ -295,11 +301,13 @@ export async function v25Sections(
       plan.permissions.classScoreRate ||
       plan.permissions.gradeScoreRate)
   )
-    await load(async () =>
-      v25MetricTrend(
-        await request('exam/getScoreRateTrend', metricParams),
-        'rate',
-        plan.permissions,
+    work.push(
+      load(async () =>
+        v25MetricTrend(
+          await request('exam/getScoreRateTrend', metricParams),
+          'rate',
+          plan.permissions,
+        ),
       ),
     );
   if (
@@ -307,11 +315,25 @@ export async function v25Sections(
     context.subjectCount > 2 &&
     plan.modules.includes('examSubjectBalance_v2025')
   )
-    await load(async () =>
-      balanceSection(await request('exam/getSubjectBalance', { examId: context.examId })),
+    work.push(
+      load(async () =>
+        balanceSection(await request('exam/getSubjectBalance', { examId: context.examId })),
+      ),
     );
+  const outcomes = await Promise.allSettled(work);
   throwIfAborted(signal);
-  return result;
+  const sections: ReportSection[] = [];
+  for (const outcome of outcomes) {
+    if (outcome.status === 'rejected') throw outcome.reason;
+    const section = outcome.value;
+    if (section)
+      sections.push(
+        section.id === unavailableId
+          ? { ...section, id: `${unavailableId}-${sections.length}` }
+          : section,
+      );
+  }
+  return sections;
 }
 const answerSchema = z.object({
   answerInfoDTOList: z
@@ -349,44 +371,50 @@ export function v25ObjectAnswers(raw: unknown): Map<string, string> {
   }
   return map;
 }
-export function v25Questions(
+export function v25QuestionReport(
   raw: unknown,
   sheetQuestions: QuestionScore[] = [],
   correctAnswers = new Map<string, string>(),
-): QuestionScore[] {
-  const data = parse(answerSchema, raw);
-  return data.answerInfoDTOList.map((q) => {
-    const id = String(q.topicNumber),
-      sheet = sheetQuestions.find((s) => s.id === id);
+): { questions: QuestionScore[]; averageScore?: number } {
+  const rows = parse(answerSchema, raw).answerInfoDTOList;
+  const sheetById = new Map<string, QuestionScore>();
+  for (const sheet of sheetQuestions) {
+    const id = sheet.id;
+    if (!sheetById.has(id)) sheetById.set(id, sheet);
+  }
+  const averagedIds = new Set<string>();
+  let averageSum = 0;
+  const questions = rows.map((q) => {
+    const id = String(q.topicNumber);
+    const sheet = sheetById.get(id);
+    const answer = correctAnswers.get(id);
+    const average = q.gradeAvgScore;
+    if (average != null) {
+      averagedIds.add(id);
+      averageSum += average;
+    }
     return {
       ...sheet,
       id,
       label: q.dispTitle || id,
       score: q.score ?? undefined,
       maxScore: q.standardScore ?? undefined,
-      ...(correctAnswers.has(id) ? { answer: correctAnswers.get(id) } : {}),
-      ...(q.gradeAvgScore != null
+      ...(answer !== undefined ? { answer } : {}),
+      ...(average != null
         ? {
             providerContext: {
               ...sheet?.providerContext,
-              schoolAverage: String(Math.round((q.gradeAvgScore + Number.EPSILON) * 100) / 100),
+              schoolAverage: String(Math.round((average + Number.EPSILON) * 100) / 100),
             },
           }
         : {}),
     };
   });
-}
-export function v25AverageScore(raw: unknown): number | undefined {
-  const rows = parse(answerSchema, raw).answerInfoDTOList;
-  if (
-    !rows.length ||
-    rows.some((q) => q.gradeAvgScore == null) ||
-    new Set(rows.map((q) => String(q.topicNumber))).size !== rows.length
-  )
-    return undefined;
-  return (
-    Math.round((rows.reduce((sum, q) => sum + q.gradeAvgScore!, 0) + Number.EPSILON) * 100) / 100
-  );
+  const averageScore =
+    rows.length > 0 && averagedIds.size === rows.length
+      ? Math.round((averageSum + Number.EPSILON) * 100) / 100
+      : undefined;
+  return { questions, averageScore };
 }
 export function normalizeV25Sheet(raw: unknown): unknown {
   const sheet = parse(

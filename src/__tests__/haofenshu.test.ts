@@ -6,13 +6,23 @@ const session: AuthSession = {
   accountId: 'fictional',
   accessToken: 'TEST_TOKEN',
 };
-function setup(bodies: unknown[], status = 200, roleType: 1 | 2 = 2) {
+function snapshot(studentId: string) {
+  return { code: 0, data: { linkedStudent: { studentId, studentName: '虚构学生' } } };
+}
+
+function setup(bodies: unknown[], status = 200, roleType: 1 | 2 = 2, student?: () => string) {
   const transport = jest.fn(async (input: RequestInfo | URL) => {
     if (String(input).includes('/v2/config/school/hidden-config'))
       return { status, json: async () => ({ code: 0, data: {} }) } as Response;
+    if (student && String(input).includes('/v2/user-center/user-snapshot'))
+      return { status, json: async () => snapshot(student()) } as Response;
     return { status, json: async () => bodies.shift() } as Response;
   });
   return { provider: createHaofenshuProvider(roleType, transport), transport };
+}
+
+function setupArchiveReports(bodies: unknown[]) {
+  return setup(bodies, 200, 2, () => '123');
 }
 const result = {
   examId: 456,
@@ -31,7 +41,7 @@ const result = {
 
 describe('Haofenshu Provider (no network)', () => {
   beforeEach(() => {
-    session.providerContext = undefined;
+    session.providerContext = { studentId: '123' };
   });
   const overviewWithPid = {
     ...result,
@@ -45,7 +55,7 @@ describe('Haofenshu Provider (no network)', () => {
     ],
   };
   it('fetches archives with grade= on a cold result cache and matches ranks by pid without examId', async () => {
-    const { provider, transport } = setup([
+    const { provider, transport } = setupArchiveReports([
       { code: 0, data: overviewWithPid },
       { code: 0, data: rankedArchives },
     ]);
@@ -57,13 +67,15 @@ describe('Haofenshu Provider (no network)', () => {
     expect(mapped.rankings).toContainEqual({ scope: 'grade', rank: 260, rankMax: 280, total: 575 });
     const calls = transport.mock.calls as unknown as [string, RequestInit][];
     expect(calls.map(([url]) => url)).toEqual([
+      'https://hfs-be.yunxiao.com/v2/user-center/user-snapshot',
       'https://hfs-be.yunxiao.com/v4/exam/overview?examId=456',
       'https://hfs-be.yunxiao.com/v2/config/school/hidden-config',
       'https://hfs-be.yunxiao.com/v4/exam/archives?grade=',
+      'https://hfs-be.yunxiao.com/v2/user-center/user-snapshot',
     ]);
   });
   it('normalizes the official v4 overview score and rank strings', async () => {
-    const { provider } = setup([
+    const { provider } = setupArchiveReports([
       {
         code: 0,
         data: {
@@ -98,12 +110,69 @@ describe('Haofenshu Provider (no network)', () => {
       { scope: 'grade', rank: 87, rankMax: 287, total: 575 },
     ]);
   });
+  it.each([
+    [401, 'SESSION_EXPIRED'],
+    [403, 'UNSUPPORTED'],
+    [404, 'NETWORK'],
+    [429, 'UNSUPPORTED'],
+    [451, 'UNSUPPORTED'],
+    [500, 'NETWORK'],
+  ])('does not request the legacy overview when v4 returns HTTP %s', async (status, code) => {
+    const { provider, transport } = setup([], status, 1);
+    await expect(
+      provider.getExamResult({ ...session, providerId: 'haofenshu-student' }, '456'),
+    ).rejects.toMatchObject({ code, retryable: status >= 500 });
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(transport.mock.calls[0][0]).toBe(
+      'https://hfs-be.yunxiao.com/v4/exam/overview?examId=456',
+    );
+  });
+  it.each([
+    [{ code: 1, msg: '账号存在风险，已被锁定', data: null }, 'RESTRICTED'],
+    [{ code: 2001, data: null }, 'UNSUPPORTED'],
+    [{ code: 1, msg: '请在官方 App 完成验证', data: null }, 'NOT_FOUND'],
+    [{ code: 0, data: { examId: 456 } }, 'UNKNOWN'],
+  ])('does not request the legacy overview for %j', async (body, code) => {
+    const { provider, transport } = setup([body], 200, 1);
+    await expect(
+      provider.getExamResult({ ...session, providerId: 'haofenshu-student' }, '456'),
+    ).rejects.toMatchObject({ code, retryable: false });
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+  it.each([200, 405, 501])('uses the legacy overview if v4 is unavailable (%s)', async (status) => {
+    const transport = jest.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/v4/exam/overview') {
+        return { status, json: async () => ({ code: 1, data: null }) } as Response;
+      }
+      if (path === '/v3/exam/456/overview') {
+        return { status: 200, json: async () => ({ code: 0, data: result }) } as Response;
+      }
+      if (path === '/v2/config/school/hidden-config') {
+        return { status: 200, json: async () => ({ code: 0, data: {} }) } as Response;
+      }
+      if (path === '/v4/exam/archives') {
+        return { status: 200, json: async () => ({ code: 0, data: { list: [] } }) } as Response;
+      }
+      throw new Error(`Unexpected route ${path}`);
+    });
+    const provider = createHaofenshuProvider(1, transport);
+    await expect(
+      provider.getExamResult({ ...session, providerId: 'haofenshu-student' }, '456'),
+    ).resolves.toMatchObject({ examId: '456', totalScore: 300 });
+    expect(transport.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+      '/v4/exam/overview',
+      '/v3/exam/456/overview',
+      '/v2/config/school/hidden-config',
+      '/v4/exam/archives',
+    ]);
+  });
   it.each([false, true])(
     'refreshes expired archives and preserves stale ranks if refresh fails: %s',
     async (fails) => {
       const clock = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
       try {
-        const { provider, transport } = setup([
+        const { provider, transport } = setupArchiveReports([
           { code: 0, data: rankedArchives },
           { code: 0, data: overviewWithPid },
           { code: 0, data: overviewWithPid },
@@ -145,6 +214,8 @@ describe('Haofenshu Provider (no network)', () => {
             status: 200,
             json: async () => ({ code: 0, data: overviewWithPid }),
           } as Response;
+        if (url.includes('/user-snapshot'))
+          return { status: 200, json: async () => snapshot('123') } as Response;
         if (failure === 'offline') throw new Error('fictional network failure');
         return { status: 403 } as Response;
       });
@@ -203,6 +274,7 @@ describe('Haofenshu Provider (no network)', () => {
               linkedStudent: { studentId: '123', studentName: '虚构学生', schoolName: '虚构学校' },
             },
           },
+          ...(roleType === 2 ? [snapshot('123')] : []),
           {
             code: 0,
             data: {
@@ -224,7 +296,9 @@ describe('Haofenshu Provider (no network)', () => {
               ],
             },
           },
+          ...(roleType === 2 ? [snapshot('123'), snapshot('123')] : []),
           { code: 0, data: result },
+          ...(roleType === 2 ? [snapshot('123'), snapshot('123')] : []),
         ],
         200,
         roleType,
@@ -269,8 +343,8 @@ describe('Haofenshu Provider (no network)', () => {
         Origin: 'https://mobile.haofenshu.com',
       });
       // 考试档案同属 H5 形态：hfs-token 与浏览器指纹成套出现，不再单独拼接 sy_token / X-Requested-With。
-      expect(calls[2][0]).toBe('https://hfs-be.yunxiao.com/v2/config/school/hidden-config');
-      expect(calls[2][1].headers).toMatchObject({
+      const [, config] = calls.find(([url]) => url.endsWith('/v2/config/school/hidden-config'))!;
+      expect(config.headers).toMatchObject({
         Cookie: 'hfs-session-id=TEST_TOKEN',
         'hfs-token': 'TEST_TOKEN',
         Accept: '*/*',
@@ -282,14 +356,14 @@ describe('Haofenshu Provider (no network)', () => {
           `${roleType === 1 ? 'HFS_XS' : 'HFS_JZ'}version=${versionName}`,
         ),
       });
-      expect(calls[2][1].headers).not.toHaveProperty('X-Requested-With');
-      expect(calls[3][0]).toBe('https://hfs-be.yunxiao.com/v4/exam/archives?grade=');
-      expect(calls[3][1].headers).toMatchObject({
+      expect(config.headers).not.toHaveProperty('X-Requested-With');
+      const [, archive] = calls.find(([url]) => url.endsWith('/v4/exam/archives?grade='))!;
+      expect(archive.headers).toMatchObject({
         Cookie: 'hfs-session-id=TEST_TOKEN',
         'hfs-token': 'TEST_TOKEN',
       });
-      expect(calls[3][1].headers).not.toHaveProperty('X-Requested-With');
-      // 翻页命中内存缓存，不再发请求。
+      expect(archive.headers).not.toHaveProperty('X-Requested-With');
+      // 翻页复用档案，家长版只核对当前学生。
       expect(await provider.getExamList(auth, { offset: 2 })).toEqual([]);
       expect(transport.mock.calls.length).toBeGreaterThanOrEqual(4);
       await provider.logout(auth);
@@ -327,14 +401,16 @@ describe('Haofenshu Provider (no network)', () => {
   });
   it('only treats risk messages as restricted, not a plain empty archive response', async () => {
     const { provider } = setup([
+      snapshot('123'),
       { code: 1, data: null },
+      snapshot('123'),
       { code: 1, data: null },
     ]);
     expect(await provider.getExamList(session)).toEqual([]);
     await expect(provider.getProfile(session)).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
   it('treats the risk-control lock as a non-retryable access restriction', async () => {
-    const { provider, transport } = setup([
+    const { provider, transport } = setupArchiveReports([
       { code: 1, msg: '账号存在风险，已被锁定', data: null },
       { code: 0, data: {} },
     ]);
@@ -345,6 +421,7 @@ describe('Haofenshu Provider (no network)', () => {
     expect(
       (transport.mock.calls as unknown as [string, RequestInit][]).map(([url]) => url),
     ).toEqual([
+      'https://hfs-be.yunxiao.com/v2/user-center/user-snapshot',
       'https://hfs-be.yunxiao.com/v2/config/school/hidden-config',
       'https://hfs-be.yunxiao.com/v4/exam/archives?grade=',
     ]);
@@ -356,8 +433,27 @@ describe('Haofenshu Provider (no network)', () => {
     });
     expect(transport).not.toHaveBeenCalled();
   });
+
+  it('pages from the newest exams without changing the cached order', async () => {
+    const exams = Array.from({ length: 8 }, (_, index) => ({
+      examId: index + 1,
+      name: `虚构考试 ${index + 1}`,
+    }));
+    const { provider, transport } = setupArchiveReports([{ code: 0, data: { list: exams } }]);
+    const page = async (offset: number) =>
+      (await provider.getExamList(session, { offset })).map((exam) => exam.id);
+
+    expect(await page(0)).toEqual(['8', '7', '6', '5', '4']);
+    expect(await page(5)).toEqual(['3', '2', '1']);
+    expect(await page(8)).toEqual([]);
+    expect(await page(Number.MAX_SAFE_INTEGER)).toEqual([]);
+    expect(await page(0)).toEqual(['8', '7', '6', '5', '4']);
+    expect(
+      transport.mock.calls.filter(([url]) => String(url).includes('/v4/exam/archives?grade=')),
+    ).toHaveLength(1);
+  });
   it('preserves unknown scores and derives rankings only from official display strings', async () => {
-    const { provider } = setup([
+    const { provider } = setupArchiveReports([
       {
         code: 0,
         data: {
@@ -382,7 +478,7 @@ describe('Haofenshu Provider (no network)', () => {
     expect(provider.capabilities.ranking).toBe(true);
   });
   it('keeps the group scope when the group count differs from the grade count', async () => {
-    const { provider } = setup([
+    const { provider } = setupArchiveReports([
       {
         code: 0,
         data: { ...result, gradeStuNum: 575, groupStuNum: 980, groupRankS: '800~900/980人' },
@@ -401,7 +497,7 @@ describe('Haofenshu Provider (no network)', () => {
     ]);
   });
   it('omits masked rank scopes and converts letter bands with the participant count', async () => {
-    const { provider } = setup([
+    const { provider } = setupArchiveReports([
       {
         code: 0,
         data: {
@@ -423,7 +519,7 @@ describe('Haofenshu Provider (no network)', () => {
     expect(mapped.rankings).toEqual([{ scope: 'class', rank: 7, rankMax: 20, total: 41 }]);
   });
   it('prefers the finer archives rank strings and falls back to overview rankS without them', async () => {
-    const { provider } = setup([
+    const { provider } = setupArchiveReports([
       {
         code: 0,
         data: {
@@ -486,7 +582,7 @@ describe('Haofenshu Provider (no network)', () => {
     expect(monthly.rankings).toEqual([{ scope: 'class', rank: 7, rankMax: 20, total: 41 }]);
   });
   it('keeps masked scopes hidden when no archives entry exists', async () => {
-    const { provider } = setup([
+    const { provider } = setupArchiveReports([
       {
         code: 0,
         data: {
@@ -504,7 +600,7 @@ describe('Haofenshu Provider (no network)', () => {
     expect(mapped.rankings).toBeUndefined();
   });
   it('attaches per-subject rank ranges from the archives to subject contexts', async () => {
-    const { provider } = setup([
+    const { provider } = setupArchiveReports([
       {
         code: 0,
         data: {
@@ -583,7 +679,7 @@ describe('Haofenshu Provider (no network)', () => {
       accountId: 'another',
       accessToken: 'TEST_TOKEN_B',
     };
-    const { provider, transport } = setup([
+    const { provider, transport } = setupArchiveReports([
       { code: 0, data: { list: [{ examId: 1, name: '甲的考试' }] } },
       { code: 0, data: { list: [{ examId: 2, name: '乙的考试' }] } },
     ]);
@@ -593,7 +689,7 @@ describe('Haofenshu Provider (no network)', () => {
     expect(transport.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
   it('classifies questions by type and keeps objective answers', async () => {
-    const { provider } = setup([
+    const { provider } = setupArchiveReports([
       {
         code: 0,
         data: {
@@ -663,7 +759,7 @@ describe('Haofenshu Provider (no network)', () => {
     ]);
   });
   it.each([1, 2] as const)(
-    'summarizes complete question scores for role %s without extra requests',
+    'summarizes complete question scores for role %s without requesting overview again',
     async (roleType) => {
       const { provider, transport } = setup(
         [
@@ -680,6 +776,7 @@ describe('Haofenshu Provider (no network)', () => {
         ],
         200,
         roleType,
+        () => '123',
       );
       const detail = await provider.getSubjectDetail!(
         { ...session, providerId: roleType === 1 ? 'haofenshu-student' : 'haofenshu-parent' },
@@ -703,11 +800,11 @@ describe('Haofenshu Provider (no network)', () => {
         { kind: 'objective', score: 3, maxScore: 10 },
         { kind: 'subjective', score: 7.5, maxScore: 9 },
       ]);
-      expect(transport).toHaveBeenCalledTimes(1);
+      expect(transport).toHaveBeenCalledTimes(roleType === 2 ? 3 : 1);
     },
   );
   it('keeps zero scores and removes floating point tails', async () => {
-    const { provider } = setup([
+    const { provider } = setupArchiveReports([
       {
         code: 0,
         data: {
@@ -755,7 +852,7 @@ describe('Haofenshu Provider (no network)', () => {
     ],
     ['空题目', []],
   ])('omits summaries for %s while retaining question details', async (_label, questions) => {
-    const { provider } = setup([{ code: 0, data: { questions } }]);
+    const { provider } = setupArchiveReports([{ code: 0, data: { questions } }]);
     const detail = await provider.getSubjectDetail!(session, '456', 'p1', {
       examId: '456',
       examName: '虚构考试',
@@ -773,7 +870,7 @@ describe('Haofenshu Provider (no network)', () => {
     expect(detail.questions).toHaveLength(questions.length);
   });
   it('does not invent an absent question kind', async () => {
-    const { provider } = setup([
+    const { provider } = setupArchiveReports([
       { code: 0, data: { questions: [{ id: 'q1', score: 5, manfen: 10, type: 1 }] } },
     ]);
     const detail = await provider.getSubjectDetail!(session, '456', 'p1', {
@@ -808,7 +905,7 @@ describe('Haofenshu Provider (no network)', () => {
     expect(rankFromDisplay(undefined, 40)).toBeUndefined();
   });
   it('rejects mismatched exam IDs and unsafe numeric IDs', async () => {
-    const { provider } = setup([
+    const { provider } = setupArchiveReports([
       { code: 0, data: result },
       { code: 0, data: { list: [{ examId: Number.MAX_SAFE_INTEGER + 1, name: '虚构' }] } },
     ]);
@@ -832,7 +929,7 @@ describe('Haofenshu Provider (no network)', () => {
     expect(transport.mock.calls.length).toBeGreaterThanOrEqual(1);
   });
   it('maps the verified answer-picture response to answer sheets and questions', async () => {
-    const { provider, transport } = setup([
+    const { provider, transport } = setupArchiveReports([
       {
         code: 0,
         data: {
@@ -860,10 +957,10 @@ describe('Haofenshu Provider (no network)', () => {
       },
     ]);
     const calls = transport.mock.calls as unknown as [string, RequestInit][];
-    expect(calls[1][0]).toContain('/papers/paper-1/answer-picture?pid=parent-1');
+    expect(calls[2][0]).toContain('/papers/paper-1/answer-picture?pid=parent-1');
   });
   it('requests a fresh URL again after an answer-card URL expires', async () => {
-    const { provider, transport } = setup([
+    const { provider, transport } = setupArchiveReports([
       {
         code: 0,
         data: {
@@ -906,7 +1003,7 @@ describe('Haofenshu Provider (no network)', () => {
     expect(transport.mock.calls.length).toBeGreaterThanOrEqual(4);
   });
   it('uses the cached exam result context without reloading overview', async () => {
-    const { provider, transport } = setup([
+    const { provider, transport } = setupArchiveReports([
       { code: 0, data: { url: ['https://yj-oss.yunxiao.com/fictional.png'], questions: [] } },
       { code: 0, data: { url: ['https://yj-oss.yunxiao.com/fictional.png'], questions: [] } },
     ]);
@@ -984,17 +1081,97 @@ describe('好分数家长版多学生切换', () => {
     expect(profiles.map((profile) => profile.selected)).toEqual([false, true]);
   });
 
-  it('发现本地当前学生与服务端不一致时清掉档案缓存', async () => {
-    const { provider, transport } = setup([
-      { code: 0, data: archivesOf('旧档案') },
-      { code: 0, data: related },
-      { code: 0, data: { linkedStudent: { studentId: studentB, studentName: '林试试' } } },
-      { code: 0, data: archivesOf('新档案') },
-    ]);
+  it('官方端切换学生后拒绝复用旧档案，也不缓存新学生档案到旧学生名下', async () => {
+    let actual = studentA;
+    const { provider, transport } = setup(
+      [
+        { code: 0, data: archivesOf('旧档案') },
+        { code: 0, data: related },
+        { code: 0, data: archivesOf('刷新后的档案') },
+      ],
+      200,
+      2,
+      () => actual,
+    );
     const local = ownSession(studentA);
     expect(await provider.getExamList(local)).toEqual([{ id: '456', name: '旧档案' }]);
+    actual = studentB;
+    await expect(provider.getExamList(local)).rejects.toMatchObject({ code: 'RESTRICTED' });
+    expect(archivesCalls(transport)).toBe(1);
     await provider.getProfiles!(local);
-    expect(await provider.getExamList(local)).toEqual([{ id: '456', name: '新档案' }]);
+    actual = studentA;
+    expect(await provider.getExamList(local)).toEqual([{ id: '456', name: '刷新后的档案' }]);
+    expect(archivesCalls(transport)).toBe(2);
+  });
+
+  it('读取总览时发现学生已变更，终止返回而且不写入档案缓存', async () => {
+    const { provider, transport } = setup([
+      snapshot(studentA),
+      { code: 0, data: result },
+      { code: 0, data: archivesOf('乙的考试') },
+      snapshot(studentB),
+      snapshot(studentA),
+      { code: 0, data: archivesOf('甲的考试') },
+      snapshot(studentA),
+    ]);
+    const local = ownSession(studentA);
+    await expect(provider.getExamResult(local, '456')).rejects.toMatchObject({
+      code: 'RESTRICTED',
+    });
+    expect(await provider.getExamList(local)).toEqual([{ id: '456', name: '甲的考试' }]);
+    expect(archivesCalls(transport)).toBe(2);
+  });
+
+  it.each(['getAnswerSheets', 'getSubjectDetail'] as const)(
+    '%s 独立读取时核对学生，即使没有请求总览也拒绝切换后的身份',
+    async (method) => {
+      const { provider, transport } = setup([snapshot(studentB)]);
+      await expect(provider[method]!(ownSession(studentA), '456', 'paper-1')).rejects.toMatchObject(
+        {
+          code: 'RESTRICTED',
+        },
+      );
+      expect(calledUrls(transport)).toEqual([
+        'https://hfs-be.yunxiao.com/v2/user-center/user-snapshot',
+      ]);
+    },
+  );
+
+  it('答题卡图片地址返回途中学生变更时丢弃结果', async () => {
+    const overview = {
+      ...result,
+      papers: [{ paperId: 'p1', pid: 'fictional-pid', subject: '数学', manfen: 150 }],
+    };
+    const { provider } = setup([
+      snapshot(studentA),
+      { code: 0, data: overview },
+      { code: 0, data: { url: ['https://yj-oss.yunxiao.com/fictional.png'] } },
+      snapshot(studentB),
+    ]);
+    await expect(
+      provider.getAnswerSheets!(ownSession(studentA), '456', 'p1'),
+    ).rejects.toMatchObject({
+      code: 'RESTRICTED',
+    });
+  });
+
+  it('旧会话没有学生字段时，档案按当前官方学生分别缓存', async () => {
+    let actual = studentA;
+    const { provider, transport } = setup(
+      [
+        { code: 0, data: archivesOf('甲的考试') },
+        { code: 0, data: archivesOf('乙的考试') },
+      ],
+      200,
+      2,
+      () => actual,
+    );
+    const legacy = ownSession();
+    expect((await provider.getExamList(legacy))[0]?.name).toBe('甲的考试');
+    actual = studentB;
+    expect((await provider.getExamList(legacy))[0]?.name).toBe('乙的考试');
+    actual = studentA;
+    expect((await provider.getExamList(legacy))[0]?.name).toBe('甲的考试');
     expect(archivesCalls(transport)).toBe(2);
   });
 
@@ -1039,9 +1216,13 @@ describe('好分数家长版多学生切换', () => {
 
   it('切换后不再复用上一个学生的档案（缓存按会话 + 当前学生隔离）', async () => {
     const { provider, transport } = setup([
+      snapshot(studentA),
       { code: 0, data: archivesOf('甲的考试') },
+      snapshot(studentA),
       { code: 0, data: { studentId: studentB } },
+      snapshot(studentB),
       { code: 0, data: archivesOf('乙的考试') },
+      snapshot(studentB),
     ]);
     const local = ownSession(studentA);
     expect(await provider.getExamList(local)).toEqual([{ id: '456', name: '甲的考试' }]);

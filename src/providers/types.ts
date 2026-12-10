@@ -23,6 +23,7 @@ export interface ScoreProviderMetadata {
   /** 仅用于平台选择界面的名称补充。 */ remark?: string;
   description: string;
   officialDomain?: string;
+  /** 原生 Cookie 容器在本地账号记录之间共享。 */ usesSharedCookieSession?: boolean;
 }
 export interface ProviderRequestOptions {
   signal?: AbortSignal;

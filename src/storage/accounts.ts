@@ -1,6 +1,6 @@
 import * as Crypto from 'expo-crypto';
 import { z } from 'zod';
-import type { LocalAccount } from '@/src/domain/models';
+import { ProviderError, type LocalAccount } from '@/src/domain/models';
 import { sessionSchema, sessionStorage } from './session';
 import { deleteSecureItem, getSecureItem, setSecureItem } from './secure';
 
@@ -43,43 +43,88 @@ async function ids(): Promise<string[]> {
     return [];
   }
 }
-async function load(id: string): Promise<LocalAccount | null> {
+async function loadRecord(id: string): Promise<LocalAccount | null> {
   const value = await getSecureItem(key(id));
   if (!value) return null;
   try {
     const result = accountSchema.safeParse(JSON.parse(value));
-    return result.success ? result.data : null;
+    return result.success && result.data.id === id ? result.data : null;
   } catch {
     return null;
   }
 }
-async function save(account: LocalAccount) {
-  const index = await ids();
-  await setSecureItem(key(account.id), JSON.stringify(accountSchema.parse(account)));
-  if (!index.includes(account.id))
-    await setSecureItem(indexKey, JSON.stringify([...index, account.id]));
+function loadIndexed(id: string, index: readonly string[]) {
+  return index.includes(id) ? loadRecord(id) : Promise.resolve(null);
 }
+
+async function load(id: string) {
+  return loadIndexed(id, await ids());
+}
+
+async function save(account: LocalAccount, index: readonly string[]) {
+  const stored = JSON.stringify(accountSchema.parse(account));
+  const adding = !index.includes(account.id);
+  try {
+    await setSecureItem(key(account.id), stored);
+    if (adding) await setSecureItem(indexKey, JSON.stringify([...index, account.id]));
+  } catch (error) {
+    // An unsuccessful creation must not leave usable credentials. If cleanup
+    // also fails, loadIndexed still rejects the record without its index entry.
+    if (adding) await deleteSecureItem(key(account.id)).catch(() => undefined);
+    throw error;
+  }
+}
+
+async function listRecords(index: readonly string[]) {
+  return (await Promise.all(index.map(loadRecord))).filter(
+    (account): account is LocalAccount => account !== null,
+  );
+}
+
+async function list() {
+  return listRecords(await ids());
+}
+
+async function requireNoOtherProviderAccount(providerId: string, index?: readonly string[]) {
+  if (
+    (await listRecords(index ?? (await ids()))).some((account) => account.providerId === providerId)
+  )
+    throw new ProviderError('RESTRICTED', '该平台只能新增一个本地账号，请编辑现有账号');
+}
+
 export const accountStorage = {
   load,
-  async list() {
-    return (await Promise.all((await ids()).map(load))).filter(
-      (account): account is LocalAccount => account !== null,
-    );
-  },
-  save(account: LocalAccount) {
-    return serialize(() => save(account));
+  list,
+  requireNoOtherProviderAccount,
+  save(account: LocalAccount, exclusiveProvider = false) {
+    return serialize(async () => {
+      const index = await ids();
+      if (
+        exclusiveProvider &&
+        (await loadIndexed(account.id, index))?.providerId !== account.providerId
+      )
+        await requireNoOtherProviderAccount(account.providerId, index);
+      await save(account, index);
+    });
   },
   setAcademicYear(id: string, revision: string, academicYear: string) {
     return serialize(async () => {
-      const current = await load(id);
+      const index = await ids();
+      const current = await loadIndexed(id, index);
       if (!current || current.revision !== revision) return false;
-      await save({ ...current, academicYear });
+      await save({ ...current, academicYear }, index);
       return true;
     });
   },
-  saveAuthenticated(account: LocalAccount, previous: LocalAccount | null, active: () => boolean) {
+  saveAuthenticated(
+    account: LocalAccount,
+    previous: LocalAccount | null,
+    active: () => boolean,
+    exclusiveProvider = false,
+  ) {
     return serialize(async () => {
-      const current = await load(account.id);
+      const index = await ids();
+      const current = await loadIndexed(account.id, index);
       if (
         !active() ||
         (previous
@@ -90,14 +135,10 @@ export const accountStorage = {
           : current !== null)
       )
         return false;
-      try {
-        await save(account);
-      } catch (error) {
-        // A new account is not visible until its index entry is written.
-        // Remove its orphaned credential record if that final write failed.
-        if (!previous) await deleteSecureItem(key(account.id));
-        throw error;
-      }
+      if (exclusiveProvider && current?.providerId !== account.providerId)
+        await requireNoOtherProviderAccount(account.providerId, index);
+      if (!active()) return false;
+      await save(account, index);
       return true;
     });
   },
@@ -108,11 +149,12 @@ export const accountStorage = {
     expectedToken?: string,
   ) {
     return serialize(async () => {
-      const current = await load(id);
+      const index = await ids();
+      const current = await loadIndexed(id, index);
       if (!current || current.revision !== revision) return false;
       if (expectedToken !== undefined && current.session?.accessToken !== expectedToken)
         return false;
-      await save({ ...current, session });
+      await save({ ...current, session }, index);
       return true;
     });
   },
@@ -124,21 +166,24 @@ export const accountStorage = {
     selectedProfile: NonNullable<LocalAccount['selectedProfile']>,
   ) {
     return serialize(async () => {
-      const current = await load(id);
+      const index = await ids();
+      const current = await loadIndexed(id, index);
       if (
         !current ||
         current.revision !== revision ||
         current.session?.accessToken !== expectedToken
       )
         return false;
-      await save({ ...current, revision: Crypto.randomUUID(), session, selectedProfile });
+      await save({ ...current, revision: Crypto.randomUUID(), session, selectedProfile }, index);
       return true;
     });
   },
   remove(id: string) {
     return serialize(async () => {
-      await setSecureItem(indexKey, JSON.stringify((await ids()).filter((value) => value !== id)));
       await deleteSecureItem(key(id));
+      const index = await ids();
+      if (index.includes(id))
+        await setSecureItem(indexKey, JSON.stringify(index.filter((value) => value !== id)));
       if ((await getSecureItem(activeKey)) === id) await deleteSecureItem(activeKey);
     });
   },
@@ -152,13 +197,17 @@ export const accountStorage = {
       await deleteSecureItem(activeKey);
     });
   },
-  setActive: (id: string) => serialize(() => setSecureItem(activeKey, id)),
+  setActive: (id: string, active?: () => boolean) =>
+    serialize(async () => {
+      if (!active || active()) await setSecureItem(activeKey, id);
+    }),
   migrate(providerIds: string[]) {
     return serialize(async () => {
-      const existing = await this.list();
+      let existing: LocalAccount[] | undefined;
       for (const providerId of providerIds) {
         const session = await sessionStorage.load(providerId);
         if (!session) continue;
+        existing ??= await list();
         if (
           !existing.some(
             (account) => account.providerId === providerId && account.login === session.accountId,
@@ -172,7 +221,7 @@ export const accountStorage = {
             providerId,
             session,
           };
-          await save(account);
+          await save(account, await ids());
           existing.push(account);
         }
         // Only remove the old entry after the new account has been saved.

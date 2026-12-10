@@ -46,7 +46,7 @@ Provider ID 为 `xiaolixueban`，名称为“小力学伴”，别名为“好�
 - **科目识别**：报告视图名 `物理(全体)` 通过科目名 + 左括号匹配到 `courseId`；`物理类赋分(全体生)` 是整份报告，不会被当成物理单科。
 - **考试标识与报告切换**：`ExamSummary.id` 是平台 `examId`；报告视图在 `getExamResult` 内用 `schoolExamStat` 现取，按官方返回顺序展示报告列表并默认选择第一条，用户切换后通过 `reportId` 重新请求该 `statId`。`SubjectScore.id` 为 `<statId>:<courseId>`，`providerContext` 另存 `paperId`，重启后仍可恢复查询。
 - **答题卡**：只有合成图（无分数标注）；官方客户端的分数/批注是本地绘制，故不提供“带分值水印”版本。
-- **隐私**：`paper/question` 不按学生过滤，会返回同班全部同学的分数与作答。Provider 只按当前会话 `studentId` 取本人那一条，其余数据不展示、不缓存、不记录；找不到本人时返回“未返回本人该科目的数据”，不回退到其他同学。
+- **隐私**：`paper/question` 会返回同班学生的分数与作答。Provider 按当前会话 `studentId` 定位本人并校验其题目数据。单科详情在平台科目列表仍能确认相同试卷时，可在 60 秒内复用总览中同一会话、学生、考试和报告的本人记录。找不到本人时，使用平台独立返回的本人逐题分析或提示数据不可用。
 - **其他**：家长账号的 `weChat/result`、`weChat/course/result` 返回 `10057 当前账号无权限`；`class/course` 对家长不可用。这两类端点不参与实现。
 - 赋分科目只展示平台赋分结果，未接入原始分对照（原始分只在考试列表 `stat.originalScore` 中以另一口径出现）。
 

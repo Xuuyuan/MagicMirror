@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { IconButton, Text, useTheme } from 'react-native-paper';
 import type { ReportSection } from './domain/models';
+import { bentoTokens, radius, tabularNumStyle } from './theme';
 import { Card } from './ui';
 import { DistributionGroups } from './distribution-groups';
 import { RadarChart } from './radar-chart';
@@ -15,6 +16,7 @@ export function ReportSectionBody({
   expanded?: boolean;
 }) {
   const theme = useTheme();
+  const tokens = bentoTokens(theme);
   const colors = [
     theme.colors.primary,
     theme.colors.secondary,
@@ -66,9 +68,9 @@ export function ReportSectionBody({
                   <View
                     key={`${item.label}-${i}`}
                     style={[
-                      { borderRadius: 12, backgroundColor: theme.colors.surface },
+                      { borderRadius: radius.md, backgroundColor: tokens.subtleSurface },
                       columns
-                        ? { width: columns === 3 ? '31%' : '48%', padding: 8, gap: 6 }
+                        ? { width: columns === 3 ? '31%' : '48%', padding: 10, gap: 6 }
                         : {
                             flexDirection: 'row',
                             alignItems: 'center',
@@ -89,7 +91,10 @@ export function ReportSectionBody({
                     <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 4 }}>
                       <Text
                         variant={columns ? 'titleLarge' : 'headlineSmall'}
-                        style={{ color: theme.colors.primary, flexShrink: 1 }}
+                        style={[
+                          tabularNumStyle,
+                          { color: theme.colors.primary, fontWeight: '700', flexShrink: 1 },
+                        ]}
                         numberOfLines={1}
                         adjustsFontSizeToFit
                       >
@@ -171,7 +176,7 @@ export function ReportSectionBody({
                     flex: 1,
                     height: 8,
                     borderRadius: 4,
-                    backgroundColor: theme.colors.surfaceVariant,
+                    backgroundColor: tokens.subtleSurface,
                   }}
                 >
                   <View
@@ -183,7 +188,10 @@ export function ReportSectionBody({
                     }}
                   />
                 </View>
-                <Text variant="bodySmall" style={{ width: 56, textAlign: 'right' }}>
+                <Text
+                  variant="bodySmall"
+                  style={[tabularNumStyle, { width: 56, textAlign: 'right' }]}
+                >
                   {series.percent}%
                 </Text>
               </View>
@@ -211,9 +219,15 @@ function Section({ section }: { section: ReportSection }) {
           gap: 8,
         }}
       >
-        <Text variant="titleMedium" style={{ flex: 1 }}>
-          {section.title}
-        </Text>
+        <Pressable
+          disabled={!hasDetails}
+          onPress={hasDetails ? () => setExpanded((v) => !v) : undefined}
+          style={{ flex: 1 }}
+        >
+          <Text variant="titleMedium" style={{ fontWeight: '700' }}>
+            {section.title}
+          </Text>
+        </Pressable>
         {hasDetails && (
           <IconButton
             style={{ marginVertical: 0 }}

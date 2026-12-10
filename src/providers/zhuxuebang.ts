@@ -254,6 +254,13 @@ function businessError(code: number, message = '', authenticating = false): Prov
   return new ProviderError('UNKNOWN', '助学帮暂时无法完成此请求');
 }
 
+const subjectQuestionsPath = '/api/v1/subject/GetSubQueList';
+class QuestionAccessError extends ProviderError {
+  constructor() {
+    super('RESTRICTED', '助学帮暂未开放该科目的逐题明细');
+  }
+}
+
 export function createZhuxuebangProvider(
   options: { transport?: FetchTransport } = {},
 ): ScoreProvider {
@@ -303,6 +310,7 @@ export function createZhuxuebangProvider(
       });
       if (response.status === 401)
         throw new ProviderError('SESSION_EXPIRED', '助学帮登录已失效，请重新登录');
+      if (response.status === 403 && path === subjectQuestionsPath) throw new QuestionAccessError();
       if ([403, 429, 451].includes(response.status))
         throw new ProviderError('RESTRICTED', '助学帮限制了此请求，请稍后在官方 App 确认');
       if (response.status !== 200)
@@ -323,7 +331,16 @@ export function createZhuxuebangProvider(
             '未能核对本人考生信息，请检查考试项目和准考证号，或到官方平台核实',
           );
       }
-      if (result.code !== 200) throw businessError(result.code, result.message, authenticating);
+      if (result.code !== 200) {
+        const error = businessError(result.code, result.message, authenticating);
+        if (
+          path === subjectQuestionsPath &&
+          error.code === 'RESTRICTED' &&
+          !/验证码|安全验证|考试密码|风控/.test(result.message ?? '')
+        )
+          throw new QuestionAccessError();
+        throw error;
+      }
       return result.datas;
     } catch (error) {
       throwIfAborted(requestOptions?.signal);
@@ -604,7 +621,7 @@ export function createZhuxuebangProvider(
     exam: Exam,
     subjectId: string,
     requestOptions?: ProviderRequestOptions,
-  ): Promise<QuestionScore[]> {
+  ): Promise<QuestionScore[] | undefined> {
     const key = examTokenKey(session, exam);
     // 考试 Token 失效只重新换取一次，不使成绩查询 Token 失效。
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -613,7 +630,7 @@ export function createZhuxuebangProvider(
         const value = parse(
           questionsSchema,
           await request(
-            '/api/v1/subject/GetSubQueList',
+            subjectQuestionsPath,
             { examNo: String(exam.examNo), esubNo: subjectId, stuNo: exam.stuNo },
             { token },
             requestOptions,
@@ -637,6 +654,8 @@ export function createZhuxuebangProvider(
           })),
         }));
       } catch (error) {
+        throwIfAborted(requestOptions?.signal);
+        if (error instanceof QuestionAccessError) return undefined;
         if (!(error instanceof ProviderError) || error.code !== 'SESSION_EXPIRED') throw error;
         examTokens.delete(key);
         if (attempt === 1)
@@ -825,7 +844,12 @@ export function createZhuxuebangProvider(
         grade: subject.grade,
         providerContext: subject.providerContext,
         questions: subjectQuestions,
-        questionScoreSummaries: questionScoreSummaries(subject, subjectQuestions),
+        questionNotice: subjectQuestions
+          ? undefined
+          : '助学帮暂未开放此科目的逐题明细，请在官方 App 确认查询权限。',
+        questionScoreSummaries: subjectQuestions
+          ? questionScoreSummaries(subject, subjectQuestions)
+          : undefined,
       };
     },
     async getAnswerSheets(

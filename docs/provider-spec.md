@@ -22,7 +22,7 @@ Provider 可选提供 `getProfiles` / `selectProfile`，支持同一账号下切
 
 列表中的答题卡/试卷扫描图按显示尺寸解码（`AdaptiveSheetImage` 使用 `resizeMethod="resize"`），查看器保持原分辨率：A4 扫描件解码约 14.8MB/张，按原分辨率渲染多页会超出 Android 堆上限并导致图片不显示（RN 也把 `none` 标为不安全）。
 
-答题卡图片若需要会话请求头，Provider 在 `AnswerSheet.headers` 中返回所需请求头即可；界面层负责按请求头下载到缓存后再渲染，因为 React Native Android 的 `Image` 组件不会发送自定义请求头。
+答题卡图片需要会话请求头时，Provider 通过 `AnswerSheet.headers` 提供所需请求头与 `Referer`。下载器只将请求头发送给与 `Referer` 同源的 HTTPS 图片，跨源跳转时清除请求头。需要避免系统 Cookie 的签名图片使用 `AnswerSheet.downloadWithoutCredentials`，预览和保存均以匿名下载的本地文件为准。
 
 逐题本人作答图优先使用可选 `getQuestionAnswerSheets(session, examId, subjectId, questionId, cachedResult?, options?)`，返回按阅读顺序排列的 `AnswerSheet[]`；`cachedResult` 仅用于已有考试与科目上下文校验，请求取消信号通过 `options.signal` 传递。不提供多区域方法的平台继续使用 `getQuestionAnswerSheet(session, examId, subjectId, questionId, options?)` 单图方法。调用方不应在多区域请求失败后擅自回退并展示不完整单图。
 

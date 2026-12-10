@@ -27,6 +27,9 @@ jest.mock('expo-secure-store', () => {
     },
   };
 });
+jest.mock('react-native', () => ({
+  View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+}));
 jest.mock('react-native-paper', () => {
   const Menu = ({
     anchor,
