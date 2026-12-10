@@ -2,12 +2,13 @@ import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import Constants from 'expo-constants';
 import { router } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { Pressable, View } from 'react-native';
-import { Button, Dialog, Portal, Text, TextInput } from 'react-native-paper';
+import { Pressable, ScrollView, View } from 'react-native';
+import { Button, Dialog, Portal, Text } from 'react-native-paper';
 import { BentoCard, SegmentedControl, StatusBanner, useBentoTheme } from '@/src/bento';
 import { NavigationCard } from '@/src/navigation-card';
 import { ScoreDisplaySettings } from '@/src/score-display-settings';
 import { useAppStore } from '@/src/state/app';
+import { ThemeColorPicker } from '@/src/theme-color-picker';
 import { spacing } from '@/src/theme';
 import { Body, Header, Screen, showToast } from '@/src/ui';
 
@@ -30,12 +31,11 @@ export default function SettingsTab() {
   const debugMode = useAppStore((s) => s.debugMode);
   const toggleDebugMode = useAppStore((s) => s.toggleDebugMode);
   const [customVisible, setCustomVisible] = useState(false);
-  const [customHex, setCustomHex] = useState('');
+  const [customHex, setCustomHex] = useState<string>();
   const debugTaps = useRef({
     count: 0,
     timer: undefined as ReturnType<typeof setTimeout> | undefined,
   });
-  const customValid = /^#?[0-9a-fA-F]{6}$/.test(customHex.trim());
 
   useEffect(
     () => () => {
@@ -134,25 +134,23 @@ export default function SettingsTab() {
       <Portal>
         <Dialog visible={customVisible} onDismiss={() => setCustomVisible(false)}>
           <Dialog.Title>自定义主题色</Dialog.Title>
-          <Dialog.Content>
-            <Text>输入六位十六进制颜色（如 #0B57D0）。</Text>
-            <TextInput
-              mode="outlined"
-              label="主题色"
-              value={customHex}
-              onChangeText={setCustomHex}
-              autoCapitalize="characters"
-              maxLength={7}
-              error={customHex.trim() !== '' && !customValid}
-            />
-          </Dialog.Content>
+          <Dialog.ScrollArea style={{ marginBottom: 0 }}>
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={{ paddingVertical: spacing.sm }}
+            >
+              {customVisible ? (
+                <ThemeColorPicker initialHex={seedColor} onChange={setCustomHex} />
+              ) : null}
+            </ScrollView>
+          </Dialog.ScrollArea>
           <Dialog.Actions>
             <Button onPress={() => setCustomVisible(false)}>取消</Button>
             <Button
-              disabled={!customValid}
+              disabled={!customHex}
               onPress={() => {
-                const value = customHex.trim().toUpperCase();
-                setSeedColor(value.startsWith('#') ? value : `#${value}`);
+                if (!customHex) return;
+                setSeedColor(customHex);
                 setCustomVisible(false);
               }}
             >

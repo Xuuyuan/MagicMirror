@@ -7,13 +7,13 @@ export const defaultSeedColor = '#0B57D0';
 
 // ---- HSV 近似（自定义种子色兜底用；预设色走预生成的官方调色板） ----
 
-interface Hsv {
+export interface Hsv {
   h: number;
   s: number;
   v: number;
 }
 
-function hexToHsv(value: string): Hsv {
+export function hexToHsv(value: string): Hsv {
   const int = parseInt(value.slice(1), 16);
   const r = ((int >> 16) & 255) / 255;
   const g = ((int >> 8) & 255) / 255;
@@ -31,7 +31,7 @@ function hexToHsv(value: string): Hsv {
   return { h, s: max === 0 ? 0 : delta / max, v: max };
 }
 
-function hsvToHex({ h, s, v }: Hsv): string {
+export function hsvToHex({ h, s, v }: Hsv): string {
   const c = v * s;
   const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
   const m = v - c;
