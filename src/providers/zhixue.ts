@@ -786,15 +786,14 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
         session.accessToken,
         year.code,
       ]);
-      let checkpoints = cursors.get(key);
       const offset = page?.offset ?? 0;
       if (!Number.isSafeInteger(offset) || offset < 0)
         throw new ProviderError('NOT_FOUND', '分页位置无效');
-      if (offset === 0) {
-        checkpoints = new Map([[0, { pageIndex: 1, actualPosition: 0 }]]);
-        if (cursors.size >= 32) cursors.delete(cursors.keys().next().value!);
-        cursors.set(key, checkpoints);
-      }
+      // A failed refresh must not invalidate the cursor of the still-visible pages.
+      const checkpoints =
+        offset === 0
+          ? new Map<number, Cursor>([[0, { pageIndex: 1, actualPosition: 0 }]])
+          : cursors.get(key);
       const cursor = checkpoints?.get(offset);
       if (!cursor) throw new ProviderError('RESTRICTED', '分页状态已重置，请下拉刷新考试列表');
       if (cursor.ended) return [];
@@ -824,17 +823,13 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
       // reading content so a server-side selection change is not displayed.
       await verify(session, options);
       throwIfAborted(options?.signal);
-      checkpoints!.set(offset + result.examList.length, {
-        ...result.pagination,
-        ended: !result.hasNextPage,
-      });
       const categories: Record<string, string> = {
         monthlyExam: '月考',
         weeklyExam: '周测',
         midtermExam: '期中考试',
         unifiedExam: '统考',
       };
-      return result.examList.map((exam) => ({
+      const exams = result.examList.map((exam) => ({
         id: `zx1.${bytesToBase64(
           utf8ToBytes(
             JSON.stringify({
@@ -856,6 +851,13 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
             : new Date(exam.examCreateDateTime + 8 * 3600000).toISOString().slice(0, 10),
         category: categories[exam.examType ?? ''] ?? '其它',
       }));
+      checkpoints!.set(offset + exams.length, { ...result.pagination, ended: !result.hasNextPage });
+      if (offset === 0 && !revoked.has(session)) {
+        cursors.delete(key);
+        if (cursors.size >= 32) cursors.delete(cursors.keys().next().value!);
+        cursors.set(key, checkpoints!);
+      }
+      return exams;
     },
     async getExamResult(session, examId, options) {
       const data = await verify(session, options);

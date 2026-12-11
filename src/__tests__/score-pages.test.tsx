@@ -1,5 +1,6 @@
 /** @jest-environment jsdom */
 import { act, type ReactNode } from 'react';
+import { ProviderError } from '../domain/models';
 import Result from '../../app/result';
 import { ExamMeta } from '../../app/(tabs)/index';
 import Subject from '../../app/subject';
@@ -109,9 +110,10 @@ let mockStatistics: SubjectStatistic[] = [];
 let mockSheets: { data?: AnswerSheet[]; isPending?: boolean; error?: unknown } = { data: [] };
 let mockAnswerSheets: AnswerSheet[] = [];
 const mockRefetch = jest.fn();
+let mockScoreError: ProviderError | undefined;
 jest.mock('../services/queries', () => ({
-  examResultQueryOptions: () => ({ data: mockResult }),
-  subjectQueryOptions: () => ({ data: mockSubject }),
+  examResultQueryOptions: () => ({ data: mockResult, error: mockScoreError, refetch: mockRefetch }),
+  subjectQueryOptions: () => ({ data: mockSubject, error: mockScoreError, refetch: mockRefetch }),
   watermarkedAnswerSheetsQueryOptions: () => ({ ...mockSheets, refetch: mockRefetch }),
   answerSheetsQueryOptions: () => ({
     queryKey: ['answer-sheets'],
@@ -404,6 +406,7 @@ jest.mock('react-native-svg', () => ({
 let container: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
+  mockScoreError = undefined;
   jest.clearAllMocks();
   mockProviderId = 'septnet';
   mockRouteExamName = undefined;
@@ -424,6 +427,17 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+});
+
+it.each([Result, Subject])('网络刷新失败保留成绩，权限撤销后隐藏缓存 %p', async (Page) => {
+  mockScoreError = new ProviderError('NETWORK', 'offline');
+  await act(async () => root.render(<Page />));
+  expect(container.textContent).toContain('当前显示上次成绩');
+  expect(container.textContent).toContain('65');
+  mockScoreError = new ProviderError('RESTRICTED', 'restricted');
+  await act(async () => root.render(<Page />));
+  expect(container.textContent).not.toContain('65');
+  expect(container.textContent).not.toContain('当前显示上次成绩');
 });
 
 it('renders and expands Zhixue trend, diagnosis and empty-table knowledge summaries in the existing pages', async () => {

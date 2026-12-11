@@ -426,6 +426,27 @@ it('follows the official next cursor for 10/10/8 exams, preserves historical con
     years[1].code,
   );
 });
+it('keeps the prior cursor when refreshing the first page fails', async () => {
+  let refresh = false;
+  const { provider } = setup((url) => {
+    if (!url.pathname.endsWith('/getUserExamList')) return;
+    const page = Number(url.searchParams.get('pageIndex'));
+    if (refresh && page === 1) return { errorCode: 0, result: { examList: null } };
+    return {
+      errorCode: 0,
+      result: {
+        examList: [exam(page)],
+        hasNextPage: true,
+        pagination: { pageIndex: page + 1, actualPosition: page * 3 },
+      },
+    };
+  });
+  await provider.getExamList(session);
+  refresh = true;
+  await expect(provider.getExamList(session)).rejects.toThrow();
+  await expect(provider.getExamList(session, { offset: 1 })).resolves.toHaveLength(1);
+});
+
 async function examId() {
   const { provider } = setup((url) =>
     url.pathname.endsWith('/getUserExamList')

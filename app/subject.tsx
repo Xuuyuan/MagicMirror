@@ -4,7 +4,15 @@ import { useLocalSearchParams } from 'expo-router';
 import { Pressable, View } from 'react-native';
 import { Button, IconButton, List, Text } from 'react-native-paper';
 import { useAccounts } from '@/src/accounts-context';
-import { BentoCard, EmptyState, FilterChips, SegmentedControl, useBentoTheme } from '@/src/bento';
+import {
+  BentoCard,
+  EmptyState,
+  FilterChips,
+  SegmentedControl,
+  StatusBanner,
+  useBentoTheme,
+} from '@/src/bento';
+import { isNetworkError } from '@/src/services/errors';
 import { ChapterAnalysis } from '@/src/chapter-analysis';
 import type { AnswerSheet, QuestionScore, SubjectDetail } from '@/src/domain/models';
 import { EssaySection } from '@/src/essay-section';
@@ -567,7 +575,7 @@ export default function Subject() {
         <LoadingState label="正在加载科目详情…" />
       </Screen>
     );
-  if (query.error)
+  if (!revision || !query.data || (query.error && !isNetworkError(query.error)))
     return (
       <Screen>
         <Header title={subject ?? '科目详情'} subtitle={examName} back />
@@ -577,7 +585,7 @@ export default function Subject() {
       </Screen>
     );
 
-  const detail = query.data!;
+  const detail = query.data;
   const essaySections = detail.reportSections?.filter((section) => section.placement === 'essay');
   const reportSections = detail.reportSections?.filter((section) => section.placement !== 'essay');
   const originalScore =
@@ -631,6 +639,14 @@ export default function Subject() {
   const virtual = activeTab === 'questions' && allQuestions.length > 24;
   const content = (
     <>
+      {query.error && (
+        <StatusBanner
+          tone="warn"
+          icon="refresh"
+          text="刷新失败，当前显示上次成绩。点击重试"
+          onPress={() => void query.refetch({ cancelRefetch: false })}
+        />
+      )}
       <Card>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', gap: 8 }}>
           {detail.score !== undefined && (

@@ -9,6 +9,7 @@ import { CollapsibleCard, ScoreRing, StatusBanner, useBentoTheme } from '@/src/b
 import type { DefeatRate, Ranking, SubjectScore, SubjectStatistic } from '@/src/domain/models';
 import { GradeBadge } from '@/src/grade-badge';
 import { ReportSections } from '@/src/report-sections';
+import { isNetworkError } from '@/src/services/errors';
 import { examDisplayName } from '@/src/services/exam-display';
 import { examResultQueryOptions } from '@/src/services/queries';
 import { formatRankText, formatRanking } from '@/src/services/ranking';
@@ -448,7 +449,7 @@ export default function Result() {
         <LoadingState label="正在加载考试成绩…" />
       </Screen>
     );
-  if (query.error || !query.data)
+  if (!revision || !query.data || (query.error && !isNetworkError(query.error)))
     return (
       <Screen>
         <Header title="考试详情" back />
@@ -493,6 +494,14 @@ export default function Result() {
     <Screen>
       <Header title={displayName} back fitTitle />
       <Body>
+        {query.error && (
+          <StatusBanner
+            tone="warn"
+            icon="refresh"
+            text="刷新失败，当前显示上次成绩。点击重试"
+            onPress={() => void query.refetch({ cancelRefetch: false })}
+          />
+        )}
         {notice ? (
           <StatusBanner
             tone="warn"
