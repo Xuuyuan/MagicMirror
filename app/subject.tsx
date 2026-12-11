@@ -80,12 +80,19 @@ function AnalysisCard({
   );
 }
 
-function AnswerDetailsCard({ children }: { children: ReactNode }) {
-  const [expanded, setExpanded] = useState(true);
+function AnswerDetailsCard({
+  children,
+  expanded,
+  toggle,
+}: {
+  children: ReactNode;
+  expanded: boolean;
+  toggle: () => void;
+}) {
   return (
     <Card>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-        <Pressable onPress={() => setExpanded((value) => !value)} style={{ flex: 1 }}>
+        <Pressable onPress={toggle} style={{ flex: 1 }}>
           <Text variant="titleMedium" style={{ fontWeight: '700' }}>
             答题详情
           </Text>
@@ -94,7 +101,7 @@ function AnswerDetailsCard({ children }: { children: ReactNode }) {
           style={{ marginVertical: 0 }}
           icon={expanded ? 'chevron-up' : 'chevron-down'}
           accessibilityLabel={`${expanded ? '收起' : '展开'}答题详情`}
-          onPress={() => setExpanded((value) => !value)}
+          onPress={toggle}
         />
       </View>
       {expanded && children}
@@ -481,6 +488,7 @@ export default function Subject() {
   const [selectedTab, setSelectedTab] = useState<SubjectTab>();
   const [sheetKind, setSheetKind] = useState<SheetKind>('answer');
   const [questionFilter, setQuestionFilter] = useState<QuestionFilter>('all');
+  const [expanded, setExpanded] = useState(true);
   const [zoom, setZoom] = useState<{
     sheets: AnswerSheet[];
     index: number;
@@ -620,125 +628,144 @@ export default function Subject() {
       : []),
   ];
 
-  return (
-    <Screen>
-      <Header title={detail.subject} subtitle={examName} back />
-      <Body>
-        <Card>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', gap: 8 }}>
-            {detail.score !== undefined && (
-              <Text variant="headlineMedium" style={[tabularNumStyle, { fontWeight: '700' }]}>
-                {detail.score}
-                {detail.maxScore !== undefined && (
-                  <Text variant="bodyMedium" style={[tabularNumStyle, { color: tokens.textMuted }]}>
-                    {' '}
-                    / {detail.maxScore}
-                  </Text>
-                )}
-              </Text>
-            )}
-            <GradeBadge
-              providerId={account?.providerId}
-              grade={detail.grade}
-              percentile={gradePercentile}
-              style={{ paddingBottom: 6 }}
-            />
-            {originalScore !== undefined && originalScore !== detail.score ? (
-              <Text
-                variant="bodySmall"
-                style={[tabularNumStyle, { paddingBottom: 4, color: tokens.textMuted }]}
-              >
-                原始 {originalScore}
-              </Text>
-            ) : null}
-          </View>
-          {essayAvg !== undefined && (
-            <Text style={[tabularNumStyle, { color: tokens.textMuted }]}>
-              作文：学校均分 {essayAvg}
-              {essayMax !== undefined ? ` · 最高分 ${essayMax}` : ''}
+  const virtual = activeTab === 'questions' && allQuestions.length > 24;
+  const content = (
+    <>
+      <Card>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', gap: 8 }}>
+          {detail.score !== undefined && (
+            <Text variant="headlineMedium" style={[tabularNumStyle, { fontWeight: '700' }]}>
+              {detail.score}
+              {detail.maxScore !== undefined && (
+                <Text variant="bodyMedium" style={[tabularNumStyle, { color: tokens.textMuted }]}>
+                  {' '}
+                  / {detail.maxScore}
+                </Text>
+              )}
             </Text>
           )}
-          <SubjectStatistics
-            statistics={
-              statisticsQuery.data?.length
-                ? [...(detail.statistics ?? []), ...statisticsQuery.data]
-                : detail.statistics
-            }
-            defeatRates={detail.defeatRates}
+          <GradeBadge
+            providerId={account?.providerId}
+            grade={detail.grade}
+            percentile={gradePercentile}
+            style={{ paddingBottom: 6 }}
           />
-        </Card>
-
-        <SegmentedControl<SubjectTab>
-          accessibilityLabel="单科视图切换"
-          value={activeTab}
-          onChange={setSelectedTab}
-          options={tabs}
+          {originalScore !== undefined && originalScore !== detail.score ? (
+            <Text
+              variant="bodySmall"
+              style={[tabularNumStyle, { paddingBottom: 4, color: tokens.textMuted }]}
+            >
+              原始 {originalScore}
+            </Text>
+          ) : null}
+        </View>
+        {essayAvg !== undefined && (
+          <Text style={[tabularNumStyle, { color: tokens.textMuted }]}>
+            作文：学校均分 {essayAvg}
+            {essayMax !== undefined ? ` · 最高分 ${essayMax}` : ''}
+          </Text>
+        )}
+        <SubjectStatistics
+          statistics={
+            statisticsQuery.data?.length
+              ? [...(detail.statistics ?? []), ...statisticsQuery.data]
+              : detail.statistics
+          }
+          defeatRates={detail.defeatRates}
         />
+      </Card>
 
-        {activeTab === 'overview' ? (
-          <>
-            <ChapterAnalysis items={detail.chapterAnalysis} />
-            <AnalysisCard title="学习能力" items={detail.abilityAnalysis} />
-            <AnalysisCard title="能力分数" items={detail.abilityScoreAnalysis} />
-            <ReportSections sections={reportSections} />
-            <EssaySection
-              key={essayKey}
-              essay={essayQuery.data}
-              sections={essaySections}
-              available={hasEssay && essaySupported}
-              pending={hasEssay && essaySupported && essayQuery.isPending}
-              failed={essayQuery.isError}
-              onRetry={() => void essayQuery.refetch()}
-              onView={(sheets, index) => setZoom({ sheets, index, kind: '作文' })}
+      <SegmentedControl<SubjectTab>
+        accessibilityLabel="单科视图切换"
+        value={activeTab}
+        onChange={(tab) => {
+          setSelectedTab(tab);
+          setExpanded(true);
+        }}
+        options={tabs}
+      />
+
+      {activeTab === 'overview' ? (
+        <>
+          <ChapterAnalysis items={detail.chapterAnalysis} />
+          <AnalysisCard title="学习能力" items={detail.abilityAnalysis} />
+          <AnalysisCard title="能力分数" items={detail.abilityScoreAnalysis} />
+          <ReportSections sections={reportSections} />
+          <EssaySection
+            key={essayKey}
+            essay={essayQuery.data}
+            sections={essaySections}
+            available={hasEssay && essaySupported}
+            pending={hasEssay && essaySupported && essayQuery.isPending}
+            failed={essayQuery.isError}
+            onRetry={() => void essayQuery.refetch()}
+            onView={(sheets, index) => setZoom({ sheets, index, kind: '作文' })}
+          />
+        </>
+      ) : activeTab === 'questions' ? (
+        <AnswerDetailsCard expanded={expanded} toggle={() => setExpanded((value) => !value)}>
+          {!!detail.questions?.length && (
+            <FilterChips
+              value={questionFilter}
+              onChange={setQuestionFilter}
+              options={filterOptions}
             />
-          </>
-        ) : activeTab === 'questions' ? (
-          <AnswerDetailsCard>
-            {!!detail.questions?.length && (
-              <FilterChips
-                value={questionFilter}
-                onChange={setQuestionFilter}
-                options={filterOptions}
-              />
-            )}
-            {detail.questionNotice && <Text>{detail.questionNotice}</Text>}
+          )}
+          {detail.questionNotice && <Text>{detail.questionNotice}</Text>}
+          {!virtual && (
             <QuestionScoreGroups
               questions={questions}
               summaries={detail.questionScoreSummaries}
               onViewImage={openQuestionImage}
             />
-            {!detail.questions?.length ? (
-              <MarkedSheetSection
-                sheets={markedQuery.data}
-                cacheAccountId={accountId}
-                pending={markedQuery.isPending}
-                error={markedQuery.error}
-                emptyText={answerDetailsEmptyText}
-                onRetry={() => void markedQuery.refetch()}
-                onPress={(sheets, index) => handleSheetPress({ sheets, index, kind: '答题卡' })}
-                onLongPress={setActions}
-              />
-            ) : !questions.length ? (
-              <Text style={{ color: tokens.textMuted }}>没有符合条件的题目。</Text>
-            ) : null}
-          </AnswerDetailsCard>
-        ) : (
-          <EmbeddedSheetGallery
-            key={JSON.stringify([accountId, revision, examId, subjectId, reportId, sheetKind])}
-            accountId={accountId}
-            revision={revision}
-            examId={examId}
-            subjectId={detail.subjectId || subjectId}
-            subjectName={detail.subject}
-            reportId={reportId}
-            hasPapers={hasPapers}
-            sheetKind={sheetKind}
-            onChangeKind={setSheetKind}
-            enabled={activeTab === 'sheets'}
-            onLongPress={setActions}
-          />
-        )}
-      </Body>
+          )}
+          {!detail.questions?.length ? (
+            <MarkedSheetSection
+              sheets={markedQuery.data}
+              cacheAccountId={accountId}
+              pending={markedQuery.isPending}
+              error={markedQuery.error}
+              emptyText={answerDetailsEmptyText}
+              onRetry={() => void markedQuery.refetch()}
+              onPress={(sheets, index) => handleSheetPress({ sheets, index, kind: '答题卡' })}
+              onLongPress={setActions}
+            />
+          ) : !questions.length ? (
+            <Text style={{ color: tokens.textMuted }}>没有符合条件的题目。</Text>
+          ) : null}
+        </AnswerDetailsCard>
+      ) : (
+        <EmbeddedSheetGallery
+          key={JSON.stringify([accountId, revision, examId, subjectId, reportId, sheetKind])}
+          accountId={accountId}
+          revision={revision}
+          examId={examId}
+          subjectId={detail.subjectId || subjectId}
+          subjectName={detail.subject}
+          reportId={reportId}
+          hasPapers={hasPapers}
+          sheetKind={sheetKind}
+          onChangeKind={setSheetKind}
+          enabled={activeTab === 'sheets'}
+          onLongPress={setActions}
+        />
+      )}
+    </>
+  );
+  return (
+    <Screen>
+      <Header title={detail.subject} subtitle={examName} back />
+      {virtual ? (
+        <QuestionScoreGroups
+          header={<View style={{ gap: 12 }}>{content}</View>}
+          collapsed={!expanded}
+          questions={questions}
+          summaries={detail.questionScoreSummaries}
+          onViewImage={openQuestionImage}
+        />
+      ) : (
+        <Body>{content}</Body>
+      )}
       <QuestionImagePreview
         selection={questionImage}
         accountId={accountId}

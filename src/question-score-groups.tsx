@@ -1,5 +1,5 @@
-import { memo } from 'react';
-import { View } from 'react-native';
+import { memo, useMemo, type ReactElement } from 'react';
+import { FlatList, View } from 'react-native';
 import { Button, Text, useTheme } from 'react-native-paper';
 import type { QuestionScore, QuestionScoreSummary } from './domain/models';
 import { bentoTokens, radius, spacing, tabularNumStyle } from './theme';
@@ -174,57 +174,61 @@ const QuestionRow = memo(function QuestionRow({
 
 /** 汇总来自整科数据；questions 可以是筛选后的小题，不能据此重算或隐藏汇总。 */
 export const QuestionScoreGroups = memo(function QuestionScoreGroups({
+  header,
+  collapsed,
   questions,
   summaries,
   onViewImage,
 }: {
+  header?: ReactElement;
+  collapsed?: boolean;
   questions: QuestionScore[];
   summaries?: QuestionScoreSummary[];
   onViewImage?: ImageHandler;
 }) {
-  const groups: Record<NonNullable<QuestionScore['kind']> | 'other', QuestionScore[]> = {
-    objective: [],
-    subjective: [],
-    other: [],
-  };
-  for (const question of questions) groups[question.kind ?? 'other'].push(question);
-  const grouped = groups.objective.length || groups.subjective.length || summaries?.length;
-  if (!grouped)
-    return (
-      <View style={{ gap: spacing.sm }}>
-        {questions.map((question) => (
-          <QuestionRow key={question.id} question={question} onViewImage={onViewImage} />
-        ))}
-      </View>
+  const rows = useMemo(() => {
+    const groups: Record<NonNullable<QuestionScore['kind']> | 'other', QuestionScore[]> = {
+      objective: [],
+      subjective: [],
+      other: [],
+    };
+    for (const question of questions) groups[question.kind ?? 'other'].push(question);
+    const grouped = groups.objective.length || groups.subjective.length || summaries?.length;
+    const itemsByKind: (
+      { key: string; question: QuestionScore } | { key: string; title: string }
+    )[] = [];
+    for (const kind of ['objective', 'subjective', 'other'] as const) {
+      const items = groups[kind];
+      const summary = summaries?.find((item) => item.kind === kind);
+      if (!items.length && !summary) continue;
+      const label = kind === 'objective' ? '客观题' : kind === 'subjective' ? '主观题' : '其它题目';
+      if (grouped)
+        itemsByKind.push({
+          key: kind,
+          title: summary ? `${label}（${summary.score}/${summary.maxScore}）` : label,
+        });
+      for (const question of items) itemsByKind.push({ key: kind + ':' + question.id, question });
+    }
+    return itemsByKind;
+  }, [questions, summaries]);
+  const renderRow = (item: (typeof rows)[number]) =>
+    'question' in item ? (
+      <QuestionRow key={item.key} question={item.question} onViewImage={onViewImage} />
+    ) : (
+      <Text key={item.key} variant="titleSmall" style={[tabularNumStyle, { fontWeight: '700' }]}>
+        {item.title}
+      </Text>
     );
+  if (!header) return <View style={{ gap: spacing.sm }}>{rows.map(renderRow)}</View>;
   return (
-    <View style={{ gap: spacing.md }}>
-      {(['objective', 'subjective'] as const).map((kind) => {
-        const items = groups[kind];
-        const summary = summaries?.find((item) => item.kind === kind);
-        if (!items.length && !summary) return null;
-        return (
-          <View key={kind} style={{ gap: spacing.sm }}>
-            <Text variant="titleSmall" style={[tabularNumStyle, { fontWeight: '700' }]}>
-              {kind === 'objective' ? '客观题' : '主观题'}
-              {summary ? `（${summary.score}/${summary.maxScore}）` : ''}
-            </Text>
-            {items.map((question) => (
-              <QuestionRow key={question.id} question={question} onViewImage={onViewImage} />
-            ))}
-          </View>
-        );
-      })}
-      {groups.other.length > 0 && (
-        <View style={{ gap: spacing.sm }}>
-          <Text variant="titleSmall" style={{ fontWeight: '700' }}>
-            其它题目
-          </Text>
-          {groups.other.map((question) => (
-            <QuestionRow key={question.id} question={question} onViewImage={onViewImage} />
-          ))}
-        </View>
-      )}
-    </View>
+    <FlatList
+      ListHeaderComponent={header}
+      contentContainerStyle={{ padding: 16, paddingBottom: 24, gap: spacing.sm }}
+      data={collapsed ? [] : rows}
+      renderItem={({ item }) => renderRow(item)}
+      initialNumToRender={8}
+      maxToRenderPerBatch={8}
+      windowSize={7}
+    />
   );
 });

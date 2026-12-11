@@ -11,12 +11,43 @@ const { renderToStaticMarkup } = jest.requireActual<{
 
 // 检查实际展示组件的内容；原生布局及触摸操作仍需设备验收。
 jest.mock('react-native', () => ({
+  FlatList: ({
+    data,
+    ListHeaderComponent,
+    renderItem,
+    initialNumToRender,
+  }: {
+    data: unknown[];
+    ListHeaderComponent: ReactElement;
+    renderItem: (info: { item: unknown }) => ReactElement;
+    initialNumToRender: number;
+  }) => (
+    <div>
+      {ListHeaderComponent}
+      {data.slice(0, initialNumToRender).map((item) => renderItem({ item }))}
+    </div>
+  ),
   View: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }));
 jest.mock('react-native-paper', () => ({
   Text: ({ children }: { children: React.ReactNode }) => <span>{children}</span>,
   useTheme: () => ({ colors: { error: 'red' } }),
 }));
+
+it('长列表首批仅渲染窗口内题目，折叠时保留页头', () => {
+  const items = Array.from({ length: 80 }, (_, index) => ({
+    id: String(index),
+    label: '题号' + index,
+  }));
+  const render = (collapsed: boolean) =>
+    renderToStaticMarkup(
+      <QuestionScoreGroups questions={items} header={<div>成绩概览</div>} collapsed={collapsed} />,
+    );
+  expect(render(false)).toContain('题号0');
+  expect(render(false)).not.toContain('题号79');
+  expect(render(true)).toContain('成绩概览');
+  expect(render(true)).not.toContain('题号0');
+});
 
 const summaries: QuestionScoreSummary[] = [
   { kind: 'objective', score: 4, maxScore: 4 },
