@@ -53,6 +53,7 @@ const mockResult: ExamResult = {
   ],
 };
 jest.mock('expo-router', () => ({
+  useFocusEffect: jest.requireActual('react').useEffect,
   router: { push: (...args: unknown[]) => mockPush(...args) },
   useLocalSearchParams: () => ({
     accountId: 'fictional',
@@ -124,18 +125,25 @@ jest.mock('@tanstack/react-query', () => ({
   useQueryClient: () => ({}),
 }));
 jest.mock('react-native', () => ({
+  BackHandler: { addEventListener: () => ({ remove: () => {} }) },
   Modal: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   StyleSheet: { absoluteFill: {} },
   View: ({
     children,
     style,
     accessibilityLabel,
+    accessibilityRole,
   }: {
     children: ReactNode;
     style?: unknown;
     accessibilityLabel?: string;
+    accessibilityRole?: string;
   }) => (
-    <div data-style={JSON.stringify(style)} aria-label={accessibilityLabel}>
+    <div
+      data-style={JSON.stringify(style)}
+      aria-label={accessibilityLabel}
+      role={accessibilityRole}
+    >
       {children}
     </div>
   ),
@@ -157,37 +165,13 @@ jest.mock('react-native', () => ({
 }));
 jest.mock('react-native-paper', () => {
   const List = { Icon: () => <span data-testid="arrow">→</span> };
-  function Menu({
-    visible,
-    anchor,
-    children,
-  }: {
-    visible: boolean;
-    anchor: ReactNode;
-    children: ReactNode;
-  }) {
+  function MenuItem({ title, onPress }: { title: string; onPress: () => void }) {
     return (
-      <>
-        {anchor}
-        {visible && <div role="menu">{children}</div>}
-      </>
-    );
-  }
-  Menu.Item = function MenuItem({
-    title,
-    onPress,
-    leadingIcon,
-  }: {
-    title: string;
-    onPress: () => void;
-    leadingIcon?: string;
-  }) {
-    return (
-      <button role="menuitem" data-selected={leadingIcon === 'check'} onClick={onPress}>
+      <button role="menuitem" onClick={onPress}>
         {title}
       </button>
     );
-  };
+  }
   return {
     List,
     useTheme: () => ({ colors: {} }),
@@ -241,7 +225,7 @@ jest.mock('react-native-paper', () => {
         </button>
       ),
     },
-    Menu,
+    Menu: { Item: MenuItem },
     IconButton: ({
       icon,
       onPress,

@@ -537,7 +537,7 @@ export default function ExamsHome() {
                 />
               ) : null}
               {yearsSupported || searchSupported ? (
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8 }}>
                   {yearsSupported ? (
                     <AcademicYearPicker
                       key={`${active.id}:${active.revision}`}

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLocalSearchParams, router } from 'expo-router';
-import { useWindowDimensions, View } from 'react-native';
-import { Button, Menu, Text, TextInput } from 'react-native-paper';
+import { View } from 'react-native';
+import { Button, Text, TextInput } from 'react-native-paper';
 import { ProviderError } from '@/src/domain/models';
 import { useAccounts } from '@/src/accounts-context';
+import { InlineSelect } from '@/src/inline-select';
 import { accountStorage } from '@/src/storage/accounts';
 import { authenticateAccount } from '@/src/services/accounts';
 import { prepareWebLoginCredentials } from '@/src/services/web-login-draft';
@@ -23,8 +24,6 @@ export default function AccountEdit() {
 
 function AccountForm({ id }: { id?: string }) {
   const { saveAccount } = useAccounts();
-  // 菜单与锚点按钮同宽（Body 16 + Card 内容边距 16，左右各 32），才能完整盖住下方的 Token 按钮。
-  const { width: screenWidth } = useWindowDimensions();
   const [label, setLabel] = useState('');
   const [login, setLogin] = useState('');
   const [password, setPassword] = useState('');
@@ -44,6 +43,7 @@ function AccountForm({ id }: { id?: string }) {
   const [replacingPassword, setReplacingPassword] = useState(false);
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [loginMethod, setLoginMethod] = useState<string>();
+
   const selectedProvider = providerRegistry.get(providerId);
   const providerName = selectedProvider
     ? providerSelectionName(selectedProvider.metadata)
@@ -185,43 +185,25 @@ function AccountForm({ id }: { id?: string }) {
             <Text variant="titleMedium" style={{ fontWeight: '700' }}>
               阅卷平台
             </Text>
-            <Menu
-              visible={providerMenu}
-              onDismiss={() => setProviderMenu(false)}
-              statusBarHeight={0}
-              anchorPosition="bottom"
-              contentStyle={{ width: screenWidth - 64 }}
-              anchor={
-                <Button
-                  mode="outlined"
-                  icon="chevron-down"
-                  disabled={busy}
-                  onPress={() => setProviderMenu(true)}
-                  style={{ width: '100%', borderRadius: radius.md }}
-                  contentStyle={{ flexDirection: 'row-reverse', justifyContent: 'space-between' }}
-                >
-                  {providerName}
-                </Button>
-              }
-            >
-              {providerRegistry.list().map((provider) => (
-                <Menu.Item
-                  key={provider.metadata.id}
-                  leadingIcon={provider.metadata.id === providerId ? 'check' : undefined}
-                  title={providerSelectionName(provider.metadata)}
-                  disabled={busy}
-                  onPress={() => {
-                    if (provider.metadata.id !== providerId) {
-                      resetPasswordInput();
-                      setLoginMethod(undefined);
-                    }
-                    setProviderId(provider.metadata.id);
-                    setTokenMode(false);
-                    setProviderMenu(false);
-                  }}
-                />
-              ))}
-            </Menu>
+            <InlineSelect
+              label={providerName}
+              value={providerId}
+              options={providerRegistry.list().map(({ metadata }) => ({
+                value: metadata.id,
+                label: providerSelectionName(metadata),
+              }))}
+              disabled={busy}
+              open={providerMenu}
+              onOpenChange={setProviderMenu}
+              onSelect={(nextProviderId) => {
+                if (nextProviderId !== providerId) {
+                  resetPasswordInput();
+                  setLoginMethod(undefined);
+                }
+                setProviderId(nextProviderId);
+                setTokenMode(false);
+              }}
+            />
             <>
               {!tokenMode && selectedProvider?.passwordLoginMethods && (
                 <View style={{ gap: 8 }}>

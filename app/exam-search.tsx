@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { useLocalSearchParams } from 'expo-router';
-import { useWindowDimensions } from 'react-native';
-import { Button, Menu, Text, TextInput } from 'react-native-paper';
+import { Button, Text, TextInput } from 'react-native-paper';
 import { useAccounts } from '@/src/accounts-context';
 import {
   ProviderError,
@@ -10,6 +9,7 @@ import {
   type ExamBindingResult,
   type ExamSummary,
 } from '@/src/domain/models';
+import { InlineSelect } from '@/src/inline-select';
 import { providerRegistry } from '@/src/providers/registry';
 import {
   bindExam,
@@ -65,7 +65,6 @@ export default function ExamSearch() {
 export function ExamSearchForm({ accountId, revision }: { accountId: string; revision: string }) {
   const queryClient = useQueryClient();
   const exams = useQuery(searchableExamsQueryOptions(accountId, revision));
-  const { width: screenWidth } = useWindowDimensions();
   const [examMenu, setExamMenu] = useState(false);
   const [examId, setExamId] = useState('');
   const [studentCode, setStudentCode] = useState('');
@@ -223,43 +222,19 @@ export function ExamSearchForm({ accountId, revision }: { accountId: string; rev
                 {!projects.length ? (
                   <Text>学校暂无可查询的考试项目。</Text>
                 ) : (
-                  <Menu
-                    visible={examMenu}
-                    onDismiss={() => setExamMenu(false)}
-                    statusBarHeight={0}
-                    anchorPosition="bottom"
-                    contentStyle={{ width: screenWidth - 64 }}
-                    anchor={
-                      <Button
-                        mode="outlined"
-                        icon="chevron-down"
-                        accessibilityLabel="选择考试项目"
-                        disabled={locked}
-                        onPress={() => setExamMenu(true)}
-                        style={{ width: '100%', borderRadius: radius.md }}
-                        contentStyle={{
-                          flexDirection: 'row-reverse',
-                          justifyContent: 'space-between',
-                        }}
-                      >
-                        {selectedExam?.name ?? '请选择考试项目'}
-                      </Button>
-                    }
-                  >
-                    {projects.map((exam) => (
-                      <Menu.Item
-                        key={exam.id}
-                        leadingIcon={exam.id === examId ? 'check' : undefined}
-                        title={exam.name}
-                        disabled={locked}
-                        onPress={() => {
-                          clearPreview();
-                          setExamId(exam.id);
-                          setExamMenu(false);
-                        }}
-                      />
-                    ))}
-                  </Menu>
+                  <InlineSelect
+                    label={selectedExam?.name ?? '请选择考试项目'}
+                    accessibilityLabel="选择考试项目"
+                    value={examId}
+                    options={projects.map((exam) => ({ value: exam.id, label: exam.name }))}
+                    disabled={locked}
+                    open={examMenu}
+                    onOpenChange={setExamMenu}
+                    onSelect={(nextExamId) => {
+                      clearPreview();
+                      setExamId(nextExamId);
+                    }}
+                  />
                 )}
                 <TextInput
                   mode="outlined"

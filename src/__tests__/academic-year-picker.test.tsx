@@ -27,25 +27,13 @@ jest.mock('expo-secure-store', () => {
     },
   };
 });
+jest.mock('expo-router', () => ({ useFocusEffect: jest.requireActual('react').useEffect }));
 jest.mock('react-native', () => ({
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  BackHandler: { addEventListener: () => ({ remove: () => {} }) },
 }));
 jest.mock('react-native-paper', () => {
-  const Menu = ({
-    anchor,
-    visible,
-    children,
-  }: {
-    anchor: ReactNode;
-    visible: boolean;
-    children: ReactNode;
-  }) => (
-    <div>
-      {anchor}
-      {visible && children}
-    </div>
-  );
-  Menu.Item = function Item({
+  function MenuItem({
     title,
     disabled,
     onPress,
@@ -59,9 +47,10 @@ jest.mock('react-native-paper', () => {
         {title}
       </button>
     );
-  };
+  }
   return {
-    Menu,
+    Menu: { Item: MenuItem },
+    useTheme: () => ({ colors: {} }),
     Button: ({
       children,
       disabled,

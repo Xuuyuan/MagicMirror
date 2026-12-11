@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { useQueryClient } from '@tanstack/react-query';
-import { Button, Menu, Text } from 'react-native-paper';
+import { Text } from 'react-native-paper';
 import { useAccounts } from './accounts-context';
 import { ProviderError, type AcademicYear } from './domain/models';
+import { InlineSelect } from './inline-select';
 import { accountStorage } from './storage/accounts';
-import { radius } from './theme';
 
 export function AcademicYearPicker({
   accountId,
@@ -26,7 +26,6 @@ export function AcademicYearPicker({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   async function choose(year: string) {
-    setVisible(false);
     setBusy(true);
     setError('');
     try {
@@ -42,34 +41,20 @@ export function AcademicYearPicker({
   }
   return (
     <View style={style}>
-      <Menu
-        visible={visible}
-        onDismiss={() => setVisible(false)}
-        anchor={
-          <Button
-            mode="outlined"
-            icon="calendar"
-            style={{ borderRadius: radius.md }}
-            disabled={busy || !years.length}
-            loading={busy}
-            onPress={() => setVisible(true)}
-          >
-            {years.find((year) => year.id === selected)?.label ?? '选择学年'}
-          </Button>
-        }
-      >
-        {years.map((year) => (
-          <Menu.Item
-            key={year.id}
-            title={year.label}
-            leadingIcon={year.id === selected ? 'check' : undefined}
-            disabled={busy || year.id === selected}
-            onPress={() => {
-              void choose(year.id);
-            }}
-          />
-        ))}
-      </Menu>
+      <InlineSelect
+        label={years.find((year) => year.id === selected)?.label ?? '选择学年'}
+        value={selected}
+        options={years.map((year) => ({
+          value: year.id,
+          label: year.label,
+          disabled: year.id === selected,
+        }))}
+        disabled={busy || !years.length}
+        loading={busy}
+        open={visible}
+        onOpenChange={setVisible}
+        onSelect={(year) => void choose(year)}
+      />
       {error ? <Text accessibilityRole="alert">{error}</Text> : null}
     </View>
   );

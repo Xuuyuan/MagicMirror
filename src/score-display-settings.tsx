@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { View } from 'react-native';
-import { Button, Menu, Text, useTheme } from 'react-native-paper';
+import { Text, useTheme } from 'react-native-paper';
+import { InlineSelect } from './inline-select';
 import { useAppStore } from './state/app';
-import { gradeDisplayOptions, isGradeDisplayMode } from './services/score-display';
-import { bentoTokens, radius, spacing } from './theme';
+import { gradeDisplayOptions } from './services/score-display';
+import { bentoTokens, spacing } from './theme';
 import { Card } from './ui';
 
 export function ScoreDisplaySettings() {
@@ -43,39 +44,19 @@ export function ScoreDisplaySettings() {
               {setting.description}
             </Text>
           ) : null}
-          <Menu
-            anchorPosition="bottom"
-            visible={openMenu === setting.id}
-            onDismiss={() => setOpenMenu(null)}
-            anchor={
-              <Button
-                mode="outlined"
-                icon="chevron-down"
-                style={{ borderRadius: radius.md, marginTop: 4 }}
-                contentStyle={{ flexDirection: 'row-reverse', justifyContent: 'space-between' }}
-                labelStyle={{ flex: 1, textAlign: 'left' }}
-                accessibilityLabel={`${setting.title}：${setting.value ? '显示' : '隐藏'}`}
-                onPress={() => setOpenMenu(openMenu === setting.id ? null : setting.id)}
-              >
-                {setting.value ? '显示' : '隐藏'}
-              </Button>
-            }
-          >
-            {[
+          <InlineSelect
+            label={setting.value ? '显示' : '隐藏'}
+            accessibilityLabel={`${setting.title}：${setting.value ? '显示' : '隐藏'}`}
+            value={setting.value}
+            options={[
               { value: true, label: '显示' },
               { value: false, label: '隐藏' },
-            ].map((option) => (
-              <Menu.Item
-                key={option.label}
-                title={option.label}
-                leadingIcon={setting.value === option.value ? 'check' : undefined}
-                onPress={() => {
-                  setting.setValue(option.value);
-                  setOpenMenu(null);
-                }}
-              />
-            ))}
-          </Menu>
+            ]}
+            open={openMenu === setting.id}
+            onOpenChange={(open) => setOpenMenu(open ? setting.id : null)}
+            onSelect={setting.setValue}
+            style={{ marginTop: 4 }}
+          />
         </View>
       ))}
       <View style={{ gap: spacing.xs }}>
@@ -83,36 +64,22 @@ export function ScoreDisplaySettings() {
         <Text variant="bodySmall" style={{ color: tokens.textMuted }}>
           统一作用于总分、科目卡片与单科详情的等第徽标
         </Text>
-        <Menu
-          anchorPosition="bottom"
-          visible={openMenu === 'grade'}
-          onDismiss={() => setOpenMenu(null)}
-          anchor={
-            <Button
-              mode="outlined"
-              icon="chevron-down"
-              style={{ borderRadius: radius.md, marginTop: 4 }}
-              contentStyle={{ flexDirection: 'row-reverse', justifyContent: 'space-between' }}
-              labelStyle={{ flex: 1, textAlign: 'left' }}
-              accessibilityLabel="七天学堂-等第显示方式"
-              onPress={() => setOpenMenu(openMenu === 'grade' ? null : 'grade')}
-            >
-              {gradeDisplayOptions.find((option) => option.mode === gradeDisplay)?.label}
-            </Button>
+        <InlineSelect
+          label={
+            gradeDisplayOptions.find((option) => option.mode === gradeDisplay)?.label ??
+            '选择显示方式'
           }
-        >
-          {gradeDisplayOptions.map((option) => (
-            <Menu.Item
-              key={option.mode}
-              title={option.label}
-              leadingIcon={gradeDisplay === option.mode ? 'check' : undefined}
-              onPress={() => {
-                if (isGradeDisplayMode(option.mode)) setGradeDisplay(option.mode);
-                setOpenMenu(null);
-              }}
-            />
-          ))}
-        </Menu>
+          accessibilityLabel="七天学堂-等第显示方式"
+          value={gradeDisplay}
+          options={gradeDisplayOptions.map((option) => ({
+            value: option.mode,
+            label: option.label,
+          }))}
+          open={openMenu === 'grade'}
+          onOpenChange={(open) => setOpenMenu(open ? 'grade' : null)}
+          onSelect={setGradeDisplay}
+          style={{ marginTop: 4 }}
+        />
       </View>
     </Card>
   );

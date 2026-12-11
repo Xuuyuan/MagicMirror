@@ -16,6 +16,7 @@ let mockId: string | undefined;
 const mockSave = jest.fn();
 const mockPush = jest.fn();
 jest.mock('expo-router', () => ({
+  useFocusEffect: jest.requireActual('react').useEffect,
   useLocalSearchParams: () => ({ id: mockId }),
   router: { push: (...args: unknown[]) => mockPush(...args) },
 }));
@@ -43,7 +44,7 @@ jest.mock('../providers/registry', () => {
 });
 jest.mock('react-native', () => ({
   View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  useWindowDimensions: () => ({ width: 390 }),
+  BackHandler: { addEventListener: () => ({ remove: () => {} }) },
 }));
 jest.mock('../ui', () => ({
   Screen: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -90,37 +91,27 @@ jest.mock('react-native-paper', () => {
   }) {
     return <button onClick={onPress}>{accessibilityLabel}</button>;
   };
-  const Menu = ({
-    anchor,
-    visible,
-    children,
-  }: {
-    anchor: ReactNode;
-    visible: boolean;
-    children: ReactNode;
-  }) => (
-    <div>
-      {anchor}
-      {visible && children}
-    </div>
-  );
-  Menu.Item = function MenuItem({ title, onPress }: { title: string; onPress: () => void }) {
-    return <button onClick={onPress}>{title}</button>;
-  };
   return {
     TextInput,
-    Menu,
+    Menu: {
+      Item: ({ title, onPress }: { title: string; onPress: () => void }) => (
+        <button onClick={onPress}>{title}</button>
+      ),
+    },
+    useTheme: () => ({ colors: {} }),
     Text: ({ children }: { children: ReactNode }) => <span>{children}</span>,
     Button: ({
       children,
+      accessibilityState,
       disabled,
       onPress,
     }: {
       children: ReactNode;
+      accessibilityState?: { expanded?: boolean };
       disabled?: boolean;
       onPress: () => void;
     }) => (
-      <button disabled={disabled} onClick={onPress}>
+      <button aria-expanded={accessibilityState?.expanded} disabled={disabled} onClick={onPress}>
         {children}
       </button>
     ),
@@ -197,8 +188,14 @@ it('切换离开七天平台时隐藏并清除登录通道', async () => {
     .mocked(accountStorage.load)
     .mockResolvedValue({ ...saved, revision: 'r1', providerId: 'septnet', loginMethod: 'miniapp' });
   await render();
+  expect(button('septnet').getAttribute('aria-expanded')).toBe('false');
+  await click('septnet');
+  expect(button('septnet').getAttribute('aria-expanded')).toBe('true');
+  await click('septnet');
+  expect(container.textContent).not.toContain('other');
   await click('septnet');
   await click('other');
+  expect(button('other').getAttribute('aria-expanded')).toBe('false');
   expect(container.textContent).not.toContain('小程序登录');
   await fill('密码', 'fictional-password');
   await click('登录并保存');

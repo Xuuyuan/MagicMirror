@@ -2,7 +2,8 @@ import { useQuery } from '@tanstack/react-query';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, View } from 'react-native';
-import { Button, List, Menu, Text } from 'react-native-paper';
+import { List, Text } from 'react-native-paper';
+import { InlineSelect } from '@/src/inline-select';
 import { useAccounts } from '@/src/accounts-context';
 import { CollapsibleCard, ScoreRing, StatusBanner, useBentoTheme } from '@/src/bento';
 import type { DefeatRate, Ranking, SubjectScore, SubjectStatistic } from '@/src/domain/models';
@@ -503,36 +504,18 @@ export default function Result() {
         ) : null}
         <Card>
           {result.reports && result.reports.length > 1 ? (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <View style={{ gap: 8 }}>
               <Text variant="labelLarge">报告</Text>
-              <Menu
-                visible={reportMenuVisible}
-                onDismiss={() => setReportMenuVisible(false)}
-                anchor={
-                  <Button
-                    mode="outlined"
-                    compact
-                    icon="chevron-down"
-                    style={{ borderRadius: radius.pill }}
-                    contentStyle={{ flexDirection: 'row-reverse' }}
-                    onPress={() => setReportMenuVisible(true)}
-                  >
-                    {selectedReport?.name ?? '选择报告'}
-                  </Button>
-                }
-              >
-                {result.reports.map((report) => (
-                  <Menu.Item
-                    key={report.id}
-                    title={report.name}
-                    leadingIcon={report.id === selectedReport?.id ? 'check' : undefined}
-                    onPress={() => {
-                      setReportMenuVisible(false);
-                      if (report.id !== selectedReport?.id) setReportId(report.id);
-                    }}
-                  />
-                ))}
-              </Menu>
+              <InlineSelect
+                label={selectedReport?.name ?? '选择报告'}
+                value={selectedReport?.id}
+                options={result.reports.map((report) => ({ value: report.id, label: report.name }))}
+                open={reportMenuVisible}
+                onOpenChange={setReportMenuVisible}
+                onSelect={(nextReportId) => {
+                  if (nextReportId !== selectedReport?.id) setReportId(nextReportId);
+                }}
+              />
             </View>
           ) : null}
 

@@ -19,8 +19,14 @@ const mockBack = jest.fn();
 const mockPreview = jest.fn();
 const mockBind = jest.fn();
 const mockProjects = jest.fn();
-jest.mock('expo-router', () => ({ useLocalSearchParams: () => ({}) }));
-jest.mock('react-native', () => ({ useWindowDimensions: () => ({ width: 400 }) }));
+jest.mock('expo-router', () => ({
+  useLocalSearchParams: () => ({}),
+  useFocusEffect: jest.requireActual('react').useEffect,
+}));
+jest.mock('react-native', () => ({
+  View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  BackHandler: { addEventListener: () => ({ remove: () => {} }) },
+}));
 jest.mock('../accounts-context', () => ({ useAccounts: () => ({}) }));
 jest.mock('../providers/registry', () => ({ providerRegistry: { get: () => undefined } }));
 jest.mock('../services/exam-binding', () => ({
@@ -82,37 +88,22 @@ jest.mock('react-native-paper', () => ({
       onChange={(event) => onChangeText(event.target.value)}
     />
   ),
-  Menu: Object.assign(
-    ({
-      visible,
-      anchor,
-      children,
+  useTheme: () => ({ colors: {} }),
+  Menu: {
+    Item: ({
+      title,
+      onPress,
+      disabled,
     }: {
-      visible: boolean;
-      anchor: ReactNode;
-      children: ReactNode;
+      title: string;
+      onPress: () => void;
+      disabled?: boolean;
     }) => (
-      <>
-        {anchor}
-        {visible ? <div role="menu">{children}</div> : null}
-      </>
+      <button role="menuitem" disabled={disabled} onClick={onPress}>
+        {title}
+      </button>
     ),
-    {
-      Item: ({
-        title,
-        onPress,
-        disabled,
-      }: {
-        title: string;
-        onPress: () => void;
-        disabled?: boolean;
-      }) => (
-        <button role="menuitem" disabled={disabled} onClick={onPress}>
-          {title}
-        </button>
-      ),
-    },
-  ),
+  },
 }));
 const candidate = {
   examId: 'E1',
