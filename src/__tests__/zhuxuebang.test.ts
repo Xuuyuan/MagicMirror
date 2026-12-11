@@ -511,32 +511,22 @@ describe('助学帮答题卡和逐题明细（虚构数据，无网络）', () =
   ])('原始分缺失、题目不完整或差值超出范围时不推算 %j', async (subject) => {
     expect((await summaryDetail(subject)).questionScoreSummaries).toBeUndefined();
   });
-  it.each([-1, 6])('客观题得分缺失或超过满分时不推算 %s', async (stuScore) => {
-    const content = {
-      onlineQues: [
-        {
-          ...questions.onlineQues[0],
-          queList: questions.onlineQues[0].queList.map((item, i) =>
-            i === 0 ? { ...item, stuScore } : item,
-          ),
-        },
-      ],
-    };
-    expect((await summaryDetail({}, content)).questionScoreSummaries).toBeUndefined();
-  });
-  it('小题满分缺失时不推算', async () => {
-    const content = {
-      onlineQues: [
-        {
-          ...questions.onlineQues[0],
-          queList: questions.onlineQues[0].queList.map((item, i) =>
-            i === 0 ? { ...item, queScore: -1 } : item,
-          ),
-        },
-      ],
-    };
-    expect((await summaryDetail({}, content)).questionScoreSummaries).toBeUndefined();
-  });
+  it.each([{ stuScore: -1 }, { stuScore: 6 }, { queScore: -1 }])(
+    '客观题得分缺失、超出范围或满分缺失时不推算 %j',
+    async (invalid) => {
+      const content = {
+        onlineQues: [
+          {
+            ...questions.onlineQues[0],
+            queList: questions.onlineQues[0].queList.map((item, i) =>
+              i === 0 ? { ...item, ...invalid } : item,
+            ),
+          },
+        ],
+      };
+      expect((await summaryDetail({}, content)).questionScoreSummaries).toBeUndefined();
+    },
+  );
   it('答题卡发送当前考试上下文，只返回官方 HTTPS 无水印扫描图', async () => {
     const urls = [
       'https://data.wylkyj.com/AnswerSheet/fictional/a.png?signature=fake',

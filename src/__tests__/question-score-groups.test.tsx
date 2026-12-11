@@ -43,10 +43,12 @@ it('长列表首批仅渲染窗口内题目，折叠时保留页头', () => {
     renderToStaticMarkup(
       <QuestionScoreGroups questions={items} header={<div>成绩概览</div>} collapsed={collapsed} />,
     );
-  expect(render(false)).toContain('题号0');
-  expect(render(false)).not.toContain('题号79');
-  expect(render(true)).toContain('成绩概览');
-  expect(render(true)).not.toContain('题号0');
+  const expanded = render(false);
+  expect(expanded).toContain('题号0');
+  expect(expanded).not.toContain('题号79');
+  const collapsed = render(true);
+  expect(collapsed).toContain('成绩概览');
+  expect(collapsed).not.toContain('题号0');
 });
 
 const summaries: QuestionScoreSummary[] = [
@@ -82,15 +84,6 @@ it('keeps both whole-subject summaries when wrong-only removes a group or all qu
   expect(empty).toContain('客观题（4/4）');
   expect(empty).toContain('主观题（0/6）');
 });
-it('preserves unclassified questions alongside classified ones', () => {
-  const html = renderToStaticMarkup(
-    <QuestionScoreGroups questions={[...questions, { id: 'q3', label: '未知题型小题' }]} />,
-  );
-  expect(html).toContain('其它题目');
-  expect(html).toContain('未知题型小题');
-  expect(html).toContain('客观小题');
-  expect(html).toContain('主观小题');
-});
 it('does not add group headings for providers without classification or summaries', () => {
   const html = renderToStaticMarkup(
     <QuestionScoreGroups questions={[{ id: 'q1', label: '原有小题' }]} />,
@@ -121,6 +114,7 @@ it('renders the actual zhixue parser output as objective, subjective and unclass
             answerType: 's02Image',
           },
           { topicNumber: 3, dispTitle: '虚构未知题型', score: 1, standardScore: 1 },
+          { topicNumber: 4, dispTitle: '仅有得分', score: 2, answerType: 's01Text' },
         ],
       },
       answerSheetLocationDTO: {
@@ -146,12 +140,8 @@ it('renders the actual zhixue parser output as objective, subjective and unclass
   const html = renderToStaticMarkup(
     <QuestionScoreGroups questions={flattenQuestions(annotated.questions)} />,
   );
-  expect(html).toContain('客观题');
-  expect(html).toContain('主观题');
-  expect(html).toContain('其它题目');
+  expect(html).toMatch(/客观题.*虚构选择题.*仅有得分.*主观题.*虚构解答题.*其它题目.*虚构未知题型/s);
+  expect(html).not.toContain('未作答');
   expect(html).toContain('我的答案 B');
   expect(html).toContain('正确答案 A');
-  expect(html.indexOf('客观题')).toBeLessThan(html.indexOf('虚构选择题'));
-  expect(html.indexOf('主观题')).toBeLessThan(html.indexOf('虚构解答题'));
-  expect(html.indexOf('其它题目')).toBeLessThan(html.indexOf('虚构未知题型'));
 });

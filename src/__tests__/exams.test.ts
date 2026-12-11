@@ -1,9 +1,8 @@
 import { mergeExamPages, nextExamPageOffset } from '@/src/services/exams';
 
 const exam = (id: string) => ({ id, name: `考试-${id}` });
-it('stops pagination on an empty page', () =>
-  expect(nextExamPageOffset([], [[exam('1')], []], 1)).toBeUndefined());
-it('stops pagination when the provider repeats exams from any previous page', () => {
+it('stops pagination on an empty page or when all exams appeared on previous pages', () => {
+  expect(nextExamPageOffset([], [[exam('1')], []], 1)).toBeUndefined();
   const page = [exam('1'), exam('2')];
   expect(nextExamPageOffset(page, [[exam('1')], [exam('2')], page], 2)).toBeUndefined();
 });

@@ -17,11 +17,8 @@ const markedSelected: StudentProfile[] = [
 ];
 
 describe('当前学生下标', () => {
-  it('平台标记 selected 时以标记为准，即使账号里保存的是另一个', () => {
+  it('优先使用平台标记，否则回退到账号保存的选择', () => {
     expect(selectedStudentIndex(markedSelected, '21')).toBe(1);
-  });
-
-  it('平台未标记 selected 时回退到账号保存的选择', () => {
     expect(selectedStudentIndex(boundStudents, '21')).toBe(0);
     expect(selectedStudentIndex(boundStudents, '22')).toBe(1);
   });
@@ -41,33 +38,24 @@ describe('首页平台标签', () => {
     expect(studentProviderLabel('海豚阅卷', boundStudents, '22')).toBe('海豚阅卷-2');
   });
 
-  it('只有一个学生或列表尚未取到时不加后缀', () => {
+  it('单学生、列表未加载或所选学生已解绑时不加后缀', () => {
     expect(studentProviderLabel('好分数', [{ id: '21', displayName: '林测测' }], undefined)).toBe(
       '好分数',
     );
     expect(studentProviderLabel('海豚阅卷', undefined, '22')).toBe('海豚阅卷');
-  });
-
-  it('选择不在列表中（如学生已解绑）时不加后缀', () => {
     expect(studentProviderLabel('海豚阅卷', boundStudents, '99')).toBe('海豚阅卷');
   });
 });
 
 describe('切换学生入口显示', () => {
-  it('没有或只有一个学生时隐藏（没有可切换的对象）', () => {
+  it('列表加载成功后仅多学生显示入口', () => {
     expect(studentSwitcherVisible([], false)).toBe(false);
     expect(studentSwitcherVisible([{ id: '21', displayName: '林测测' }], false)).toBe(false);
-  });
-
-  it('绑定多个学生时显示', () => {
     expect(studentSwitcherVisible(boundStudents, false)).toBe(true);
   });
 
-  it('首次加载尚未取到列表时不显示，避免单学生账号闪现一下', () => {
+  it('首次加载时隐藏入口，读取失败后显示入口以便重试', () => {
     expect(studentSwitcherVisible(undefined, true)).toBe(false);
-  });
-
-  it('读取失败时保留入口（菜单里有“读取失败，点击重试”）', () => {
     expect(studentSwitcherVisible(undefined, false)).toBe(true);
   });
 });

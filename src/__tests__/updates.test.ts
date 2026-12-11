@@ -125,26 +125,10 @@ describe('update service', () => {
     expect(updateAssetPattern.test('MagicMirror-1.0.0-beta.8-debug.apk')).toBe(false);
   });
 
-  it('reads the device architectures from expo-device, treating an unknown device as empty', () => {
-    mockDeviceState.abis = ['x86_64', 'arm64-v8a'];
-    expect(getDeviceAbis()).toEqual(['x86_64', 'arm64-v8a']);
-    mockDeviceState.abis = null;
-    expect(getDeviceAbis()).toEqual([]);
-  });
-
-  it('picks the asset matching the device architecture, then the universal fallback', () => {
+  it('matches arm64 and rejects assets from a different version', () => {
     const assets = release('v1.0.0-beta.8', true).assets;
-    expect(selectArchitectureAsset(assets, '1.0.0-beta.8', ['x86_64', 'arm64-v8a'])?.name).toBe(
-      'MagicMirror-1.0.0-beta.8-x86_64-signed.apk',
-    );
     expect(selectArchitectureAsset(assets, '1.0.0-beta.8', ['arm64-v8a'])?.name).toBe(
       'MagicMirror-1.0.0-beta.8-arm64-v8a-signed.apk',
-    );
-    expect(selectArchitectureAsset(assets, '1.0.0-beta.8', ['armeabi-v7a', 'armeabi'])?.name).toBe(
-      'MagicMirror-1.0.0-beta.8-all-signed.apk',
-    );
-    expect(selectArchitectureAsset(assets, '1.0.0-beta.8', [])?.name).toBe(
-      'MagicMirror-1.0.0-beta.8-all-signed.apk',
     );
     expect(selectArchitectureAsset(assets, '1.0.0-beta.9', ['arm64-v8a'])).toBeUndefined();
   });
@@ -168,6 +152,7 @@ describe('update service', () => {
 
   it('offers the package built for the device architecture', async () => {
     mockDeviceState.abis = ['x86_64', 'arm64-v8a', 'x86', 'armeabi-v7a'];
+    expect(getDeviceAbis()).toEqual(mockDeviceState.abis);
     mockReleases(release('v1.0.0-beta.8', true));
     await expect(checkForUpdate('1.0.0-beta.7', '')).resolves.toMatchObject({
       release: { apkName: 'MagicMirror-1.0.0-beta.8-x86_64-signed.apk' },
@@ -176,11 +161,12 @@ describe('update service', () => {
 
   it('offers the universal package when the device architecture is unknown or unpublished', async () => {
     mockReleases(release('v1.0.0-beta.8', true));
-    mockDeviceState.abis = ['armeabi-v7a'];
+    mockDeviceState.abis = ['armeabi-v7a', 'armeabi'];
     await expect(checkForUpdate('1.0.0-beta.7', '')).resolves.toMatchObject({
       release: { apkName: 'MagicMirror-1.0.0-beta.8-all-signed.apk' },
     });
     mockDeviceState.abis = null;
+    expect(getDeviceAbis()).toEqual([]);
     await expect(checkForUpdate('1.0.0-beta.7', '')).resolves.toMatchObject({
       release: { apkName: 'MagicMirror-1.0.0-beta.8-all-signed.apk' },
     });

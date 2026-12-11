@@ -301,15 +301,11 @@ describe.each(routes)('$title', (route) => {
     expect(route.fetch).not.toHaveBeenCalled();
   });
   it('保留加载状态和空数据文案', async () => {
-    let resolve!: (value: AnswerSheet[]) => void;
-    route.fetch.mockReturnValueOnce(
-      new Promise<AnswerSheet[]>((done) => {
-        resolve = done;
-      }),
-    );
+    const response = waitForSheets();
+    route.fetch.mockReturnValueOnce(response.promise);
     await render(route.Page);
     expect(container.textContent).toContain(`正在加载${route.title}…`);
-    await act(async () => resolve([]));
+    await act(async () => response.resolve([]));
     await waitFor(() => expect(container.textContent).toContain(route.empty));
   });
   it('查询失败可按账号重试，保留单页标题', async () => {
@@ -369,7 +365,7 @@ describe.each(routes)('$title', (route) => {
       route.data[1].url,
     );
   });
-  it('冷归档显示恢复按钮，点击后才触发恢复并显示恢复中', async () => {
+  it('冷归档仅在点击后恢复，重新进入后仍显示恢复中且不重复查询', async () => {
     await render(route.Page);
     await waitFor(() => expect(container.querySelectorAll('img')).toHaveLength(2));
     await act(async () => mockImageErrorCallbacks.get(route.data[0].url)!(archivedSheetMessage));
@@ -388,49 +384,7 @@ describe.each(routes)('$title', (route) => {
     expect(mockRestoreSheetArchive.mock.calls[0][2]).toBe(mockParams.subjectId);
     await waitFor(() => expect(container.textContent).toContain(archivedSheetRestoringMessage));
     expect(container.querySelectorAll('button')).toHaveLength(0);
-  });
-  it('深归档只提示联系官方客服，不提供恢复按钮', async () => {
-    mockGetSheetArchiveState.mockResolvedValue({ tier: 'deep', restoring: false });
-    await render(route.Page);
-    await waitFor(() => expect(container.querySelectorAll('img')).toHaveLength(2));
-    await act(async () => mockImageErrorCallbacks.get(route.data[0].url)!(archivedSheetMessage));
-    await waitFor(() => expect(container.textContent).toContain(archivedSheetDeepMessage));
-    expect(container.textContent).not.toContain(archivedSheetColdMessage);
-    expect(container.querySelectorAll('button')).toHaveLength(0);
-  });
-  it('平台返回恢复中时不重复提供恢复按钮', async () => {
-    mockGetSheetArchiveState.mockResolvedValue({ tier: 'cold', restoring: true });
-    await render(route.Page);
-    await waitFor(() => expect(container.querySelectorAll('img')).toHaveLength(2));
-    await act(async () => mockImageErrorCallbacks.get(route.data[0].url)!(archivedSheetMessage));
-    await waitFor(() => expect(container.textContent).toContain(archivedSheetRestoringMessage));
-    expect(container.querySelectorAll('button')).toHaveLength(0);
-    expect(mockRestoreSheetArchive).not.toHaveBeenCalled();
-  });
-  it('平台下发剩余秒数时显示具体剩余时间', async () => {
-    mockGetSheetArchiveState.mockResolvedValue({
-      tier: 'cold',
-      restoring: true,
-      remainingSeconds: 19767,
-    });
-    await render(route.Page);
-    await waitFor(() => expect(container.querySelectorAll('img')).toHaveLength(2));
-    await act(async () => mockImageErrorCallbacks.get(route.data[0].url)!(archivedSheetMessage));
-    await waitFor(() => expect(container.textContent).toContain('5 小时 29 分钟'));
-    expect(container.textContent).not.toContain('系统约需 6 小时');
-  });
-  it('恢复提交后立即退出再进入，直接显示恢复中且不重复询问旧状态', async () => {
-    await render(route.Page);
-    await waitFor(() => expect(container.querySelectorAll('img')).toHaveLength(2));
-    await act(async () => mockImageErrorCallbacks.get(route.data[0].url)!(archivedSheetMessage));
-    await waitFor(() => expect(container.textContent).toContain(archivedSheetColdMessage));
-    await click('恢复');
-    await waitFor(() => expect(container.textContent).toContain(archivedSheetRestoringMessage));
-    await act(async () => root.unmount());
-    container.remove();
-    container = document.createElement('div');
-    document.body.append(container);
-    root = createRoot(container);
+    await act(async () => root.render(null));
     await render(route.Page);
     await waitFor(() => expect(container.querySelectorAll('img')).toHaveLength(2));
     await act(async () => mockImageErrorCallbacks.get(route.data[0].url)!(archivedSheetMessage));
@@ -460,6 +414,41 @@ describe.each(routes)('$title', (route) => {
     expect(container.querySelector('img')?.getAttribute('data-reload-key')).toBe('1');
     expect(container.querySelector('img')?.getAttribute('data-force-refresh')).toBe('false');
     expect(route.fetch).toHaveBeenCalledTimes(2);
+  });
+});
+
+// 两个入口的请求、缓存键、预览和恢复参数已分别验证。以下状态由 SheetGallery 统一维护。
+describe('共享画廊状态', () => {
+  const route = routes[0];
+  it('深归档只提示联系官方客服，不提供恢复按钮', async () => {
+    mockGetSheetArchiveState.mockResolvedValue({ tier: 'deep', restoring: false });
+    await render(route.Page);
+    await waitFor(() => expect(container.querySelectorAll('img')).toHaveLength(2));
+    await act(async () => mockImageErrorCallbacks.get(route.data[0].url)!(archivedSheetMessage));
+    await waitFor(() => expect(container.textContent).toContain(archivedSheetDeepMessage));
+    expect(container.textContent).not.toContain(archivedSheetColdMessage);
+    expect(container.querySelectorAll('button')).toHaveLength(0);
+  });
+  it('平台返回恢复中时不重复提供恢复按钮', async () => {
+    mockGetSheetArchiveState.mockResolvedValue({ tier: 'cold', restoring: true });
+    await render(route.Page);
+    await waitFor(() => expect(container.querySelectorAll('img')).toHaveLength(2));
+    await act(async () => mockImageErrorCallbacks.get(route.data[0].url)!(archivedSheetMessage));
+    await waitFor(() => expect(container.textContent).toContain(archivedSheetRestoringMessage));
+    expect(container.querySelectorAll('button')).toHaveLength(0);
+    expect(mockRestoreSheetArchive).not.toHaveBeenCalled();
+  });
+  it('平台下发剩余秒数时显示具体剩余时间', async () => {
+    mockGetSheetArchiveState.mockResolvedValue({
+      tier: 'cold',
+      restoring: true,
+      remainingSeconds: 19767,
+    });
+    await render(route.Page);
+    await waitFor(() => expect(container.querySelectorAll('img')).toHaveLength(2));
+    await act(async () => mockImageErrorCallbacks.get(route.data[0].url)!(archivedSheetMessage));
+    await waitFor(() => expect(container.textContent).toContain('5 小时 29 分钟'));
+    expect(container.textContent).not.toContain('系统约需 6 小时');
   });
   it.each([0, 1])('仅第 %s 张失败时显示错误，列表重排后仍跟随对应图片', async (index) => {
     await render(route.Page);
