@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import Animated, {
   FadeIn,
@@ -8,7 +8,14 @@ import Animated, {
   withDecay,
   cancelAnimation,
 } from 'react-native-reanimated';
-import { scheduleOnRN } from 'react-native-worklets';
+import { scheduleOnRN, scheduleOnUI } from 'react-native-worklets';
+import {
+  boundedOffset,
+  boundedScale,
+  dragLimit,
+  pinchOffset,
+  swipeDirection,
+} from './domain/viewer-geometry';
 import type { ViewerProps } from './viewer-props';
 
 export function ViewerSurface({ natural, children, onDismiss, onLongPress, onSwipe }: ViewerProps) {
@@ -21,6 +28,19 @@ export function ViewerSurface({ natural, children, onDismiss, onLongPress, onSwi
   const y = useSharedValue(0);
   const start = useSharedValue({ x: 0, y: 0, scale: 1, fx: 0, fy: 0 });
   const multi = useSharedValue(false);
+  useEffect(() => {
+    if (!width || !height || !w || !h) return;
+    scheduleOnUI(() => {
+      'worklet';
+      cancelAnimation(x);
+      cancelAnimation(y);
+      cancelAnimation(scale);
+      const next = boundedScale(scale.value, fit);
+      scale.set(next);
+      x.set(boundedOffset(x.value, dragLimit(width, w, fit * next)));
+      y.set(boundedOffset(y.value, dragLimit(height, h, fit * next)));
+    });
+  }, [w, h, width, height, fit, scale, x, y]);
   const imageStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: x.value }, { translateY: y.value }, { scale: scale.value * fit }],
   }));
@@ -39,24 +59,16 @@ export function ViewerSurface({ natural, children, onDismiss, onLongPress, onSwi
     })
     .onUpdate((e) => {
       if (multi.value || e.numberOfPointers > 1) return;
-      const mx = Math.max(0, (width * fit * scale.value - w) / 2);
-      const my = Math.max(0, (height * fit * scale.value - h) / 2);
-      x.set(Math.max(-mx, Math.min(mx, start.value.x + e.translationX)));
-      y.set(Math.max(-my, Math.min(my, start.value.y + e.translationY)));
+      x.set(boundedOffset(start.value.x + e.translationX, dragLimit(width, w, fit * scale.value)));
+      y.set(boundedOffset(start.value.y + e.translationY, dragLimit(height, h, fit * scale.value)));
     })
     .onEnd((e, ok) => {
-      if (!ok || multi.value) return;
-      if (scale.value <= 1) {
-        if (
-          onSwipe &&
-          Math.abs(e.translationX) >= 48 &&
-          Math.abs(e.translationX) > 1.25 * Math.abs(e.translationY)
-        )
-          scheduleOnRN(onSwipe, e.translationX < 0 ? 1 : -1);
-        return;
-      }
-      const mx = Math.max(0, (width * fit * scale.value - w) / 2);
-      const my = Math.max(0, (height * fit * scale.value - h) / 2);
+      if (!ok) return;
+      const direction = swipeDirection(e.translationX, e.translationY, scale.value, multi.value);
+      if (direction && onSwipe) scheduleOnRN(onSwipe, direction);
+      if (multi.value || scale.value <= 1) return;
+      const mx = dragLimit(width, w, fit * scale.value);
+      const my = dragLimit(height, h, fit * scale.value);
       if (mx) x.set(withDecay({ velocity: e.velocityX, clamp: [-mx, mx] }));
       if (my) y.set(withDecay({ velocity: e.velocityY, clamp: [-my, my] }));
     });
@@ -76,19 +88,24 @@ export function ViewerSurface({ natural, children, onDismiss, onLongPress, onSwi
     })
     .onUpdate((e) => {
       const initial = start.value;
-      const next = Math.max(1, Math.min(initial.scale * e.scale, 4 * Math.max(1, 1 / fit)));
-      const mx = Math.max(0, (width * fit * next - w) / 2);
-      const my = Math.max(0, (height * fit * next - h) / 2);
+      const next = boundedScale(initial.scale * e.scale, fit);
+      const ratio = next / initial.scale;
       x.set(
-        Math.max(
-          -mx,
-          Math.min(mx, e.focalX - w / 2 - ((initial.fx - initial.x) * next) / initial.scale),
+        pinchOffset(
+          initial.x,
+          initial.fx,
+          e.focalX - w / 2,
+          ratio,
+          dragLimit(width, w, fit * next),
         ),
       );
       y.set(
-        Math.max(
-          -my,
-          Math.min(my, e.focalY - h / 2 - ((initial.fy - initial.y) * next) / initial.scale),
+        pinchOffset(
+          initial.y,
+          initial.fy,
+          e.focalY - h / 2,
+          ratio,
+          dragLimit(height, h, fit * next),
         ),
       );
       scale.set(next);
