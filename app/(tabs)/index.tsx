@@ -346,7 +346,7 @@ export default function ExamsHome() {
   const academicYear =
     years.data?.find((year) => year.id === active?.academicYear)?.id ?? years.data?.[0]?.id;
 
-  const query = useInfiniteQuery({
+  const examOptions = {
     queryKey: [
       'account',
       active?.id,
@@ -357,7 +357,7 @@ export default function ExamsHome() {
     enabled: !!active && !storageError && (!yearsSupported || (!!academicYear && !!years.data)),
     initialPageParam: 0,
     staleTime: 5 * 60 * 1000,
-    queryFn: ({ pageParam, signal }) =>
+    queryFn: ({ pageParam, signal }: { pageParam: number; signal: AbortSignal }) =>
       withAccount(
         active!.id,
         (provider, session, requestSignal) =>
@@ -370,7 +370,8 @@ export default function ExamsHome() {
         active?.revision,
       ),
     getNextPageParam: nextExamPageOffset,
-  });
+  };
+  const query = useInfiniteQuery(examOptions);
 
   const claimsSupported =
     !!active &&
@@ -427,7 +428,9 @@ export default function ExamsHome() {
     }
   };
   const refreshExams = () => {
-    if (query.isEnabled && !query.isFetching) void query.refetch({ cancelRefetch: false });
+    if (!query.isEnabled || query.isFetching) return;
+    // Keep the old pages until success, then restart pagination from the fresh cursor.
+    void queryClient.prefetchInfiniteQuery({ ...examOptions, staleTime: 0, pages: 1 });
   };
   const openExam = (exam: ExamSummary) => {
     if (exam.availability === 'unavailable') return;

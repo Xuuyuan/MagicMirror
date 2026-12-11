@@ -937,44 +937,51 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
         ) {
           let sheetQuestions: ReturnType<typeof zhixueQuestions>['questions'] = [];
           let correctAnswers = new Map<string, string>();
-          if (
-            config.modules.includes('paperCheckSheet_v2025') &&
-            readControls(subject.providerContext).showDownloadOriginalPaper
-          ) {
-            try {
-              const { raw } = await checksheet(session, exam, subjectId, options, {
-                subject,
-                prepared: config,
-              });
-              const sheetRaw = normalizeV25Sheet(raw);
-              sheetQuestions = zhixueQuestions(sheetRaw).questions;
-              correctAnswers = v25ObjectAnswers(sheetRaw);
-            } catch (error) {
-              throwIfAborted(options?.signal);
-              if (!(error instanceof ProviderError) || error.code === 'SESSION_EXPIRED')
-                throw error;
-              // The full-sheet endpoint remains available through getAnswerSheets.
-              // A missing optional region map must not imply that the whole answer
-              // image is unavailable or add a warning above otherwise valid scores.
+          const loadSheet = async () => {
+            if (
+              config.modules.includes('paperCheckSheet_v2025') &&
+              readControls(subject.providerContext).showDownloadOriginalPaper
+            ) {
+              try {
+                const { raw } = await checksheet(session, exam, subjectId, options, {
+                  subject,
+                  prepared: config,
+                });
+                const sheetRaw = normalizeV25Sheet(raw);
+                sheetQuestions = zhixueQuestions(sheetRaw).questions;
+                correctAnswers = v25ObjectAnswers(sheetRaw);
+              } catch (error) {
+                throwIfAborted(options?.signal);
+                if (!(error instanceof ProviderError) || error.code === 'SESSION_EXPIRED')
+                  throw error;
+                // The full-sheet endpoint remains available through getAnswerSheets.
+                // A missing optional region map must not imply that the whole answer
+                // image is unavailable or add a warning above otherwise valid scores.
+              }
             }
-          }
-          const answerInfo = await req('paper/getAnswerInfo', {
-            examId: exam.examId,
-            paperId: subjectId,
-          });
+          };
+          const controls = readControls(subject.providerContext);
+          const analyze =
+            controls.showKnowledge &&
+            controls.showDownloadOriginalPaper &&
+            config.modules.includes('paperAnalysis_v2025');
+          const params = { examId: exam.examId, paperId: subjectId };
+          const [sheet, answers, analysis] = await Promise.allSettled([
+            loadSheet(),
+            req('paper/getAnswerInfo', params),
+            analyze ? req('paper/getPaperAnalysis', params) : undefined,
+          ]);
+          throwIfAborted(options?.signal);
+          if (sheet.status === 'rejected') throw sheet.reason;
+          if (answers.status === 'rejected') throw answers.reason;
+          const answerInfo = answers.value;
           const questionReport = v25QuestionReport(answerInfo, sheetQuestions, correctAnswers);
           averageScore = questionReport.averageScore;
           questions = { questions: questionReport.questions };
-          if (
-            readControls(subject.providerContext).showKnowledge &&
-            readControls(subject.providerContext).showDownloadOriginalPaper &&
-            config.modules.includes('paperAnalysis_v2025')
-          ) {
+          if (analyze) {
             try {
-              questions = zhixueQuestionAnswers(
-                questions.questions,
-                await req('paper/getPaperAnalysis', { examId: exam.examId, paperId: subjectId }),
-              );
+              if (analysis.status === 'rejected') throw analysis.reason;
+              questions = zhixueQuestionAnswers(questions.questions, analysis.value);
             } catch (error) {
               throwIfAborted(options?.signal);
               if (!(error instanceof ProviderError) || error.code === 'SESSION_EXPIRED')

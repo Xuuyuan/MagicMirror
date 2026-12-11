@@ -324,6 +324,22 @@ it('invalidates the request account after switching away from a pending exam loa
   });
 });
 
+it('refreshes only page one and keeps history on failure', async () => {
+  await render();
+  mockExamList.mockResolvedValueOnce([{ ...exam, id: 'old', name: '历史考试' }]);
+  await click('加载更多');
+  await settle();
+  expect(button('加载历史考试')).toBeDefined();
+  mockExamList.mockRejectedValueOnce(new Error('offline'));
+  await click('模拟下拉刷新');
+  await settle();
+  expect(button('加载历史考试')).toBeDefined();
+  await click('模拟下拉刷新');
+  await settle();
+  expect(mockExamList.mock.calls.map(([, offset]) => offset)).toEqual([0, 1, 0, 0]);
+  expect(container.textContent).not.toContain('历史考试');
+});
+
 it('keeps the page-one refresh in flight and skips unsupported claims', async () => {
   const pending = deferred<ExamSummary[]>();
   await render();
