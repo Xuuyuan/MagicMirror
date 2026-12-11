@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { useLocalSearchParams } from 'expo-router';
 import { Button, Text, TextInput } from 'react-native-paper';
@@ -180,8 +180,14 @@ export function ExamSearchForm({ accountId, revision }: { accountId: string; rev
     }
   }
   const locked = working === 'bind' || working === 'refresh';
-  const projects = exams.data ?? [];
-  const selectedExam = projects.find((exam) => exam.id === examId);
+  const projects = useMemo(
+    () => (exams.data ?? []).map((exam) => ({ value: exam.id, label: exam.name })),
+    [exams.data],
+  );
+  const selectedExam = useMemo(
+    () => projects.find((exam) => exam.value === examId),
+    [projects, examId],
+  );
   return (
     <Screen>
       <Header title="搜索考试项目" back />
@@ -223,10 +229,10 @@ export function ExamSearchForm({ accountId, revision }: { accountId: string; rev
                   <Text>学校暂无可查询的考试项目。</Text>
                 ) : (
                   <InlineSelect
-                    label={selectedExam?.name ?? '请选择考试项目'}
+                    label={selectedExam?.label ?? '请选择考试项目'}
                     accessibilityLabel="选择考试项目"
                     value={examId}
-                    options={projects.map((exam) => ({ value: exam.id, label: exam.name }))}
+                    options={projects}
                     disabled={locked}
                     open={examMenu}
                     onOpenChange={setExamMenu}

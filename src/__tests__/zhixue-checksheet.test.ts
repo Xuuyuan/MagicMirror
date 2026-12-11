@@ -38,8 +38,10 @@ const raw = {
       cutBlocks: [
         { subTopicIndex: 1, subTopicScore: 4, dispTopic: '4(1)' },
         { subTopicIndex: 2, subTopicScore: 6, dispTopic: '4(2)' },
+        { subTopicIndex: 1, subTopicScore: 9, dispTopic: '重复子题' },
       ],
     },
+    { topicNumber: 4, cutBlocks: [] },
   ]),
   sheetImages: JSON.stringify([
     'http://fictional-storage.example/page-2.png?signature=fictional',

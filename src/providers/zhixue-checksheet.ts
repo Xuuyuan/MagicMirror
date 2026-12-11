@@ -178,6 +178,18 @@ export function zhixueQuestions(raw: unknown): {
     data.cutBlockDetail == null || data.cutBlockDetail === ''
       ? []
       : parse(cutBlockSchema, json(data.cutBlockDetail, 'cutBlockDetail'), '子题');
+  type Cut = (typeof blocks)[number]['cutBlocks'][number];
+  const cuts = new Map<string, Map<string, Cut>>();
+  for (const block of blocks) {
+    const key = String(block.topicNumber);
+    if (cuts.has(key)) continue;
+    const children = new Map<string, Cut>();
+    for (const cut of block.cutBlocks) {
+      const subId = String(cut.subTopicIndex);
+      if (!children.has(subId)) children.set(subId, cut);
+    }
+    cuts.set(key, children);
+  }
   const questions: QuestionScore[] = [];
   records.forEach((record, index) => {
     if (record.isCandidate && !record.isSelected) return;
@@ -195,9 +207,7 @@ export function zhixueQuestions(raw: unknown): {
       (record.subTopics ?? []).length > 1
         ? record.subTopics!.map((sub, subIndex): QuestionScore => {
             const subId = String(sub.subTopicIndex ?? subIndex);
-            const block = blocks
-              .find((item) => String(item.topicNumber) === id)
-              ?.cutBlocks.find((item) => String(item.subTopicIndex) === subId);
+            const block = cuts.get(id)?.get(subId);
             return {
               id: `${id}.${subId}`,
               label: String(block?.dispTopic ?? `${label}(${subIndex + 1})`),

@@ -237,11 +237,16 @@ export function questionRateSection(
   data: z.infer<typeof questionRatesSchema> | undefined,
 ): ReportSection | undefined {
   if (!available(data) || !data?.dataTable?.length) return undefined;
+  const rates = [data.tsubcla, data.tsubsch, data.tsubtal].map((list) => {
+    const index = new Map<string, number | undefined>();
+    for (const item of list ?? []) {
+      if (!index.has(item.InfoTitle)) index.set(item.InfoTitle, reportNumber(item.scorerate));
+    }
+    return index;
+  });
   const comparisons = data.dataTable.map((row) => {
     const earned = reportNumber(row.score);
     const max = reportNumber(row.sumscore);
-    const other = (list: z.infer<typeof rateRow>[] | undefined) =>
-      reportNumber(list?.find((x) => x.InfoTitle === row.InfoTitle)?.scorerate);
     return {
       label: row.InfoTitle,
       series: [
@@ -252,9 +257,9 @@ export function questionRateSection(
               ? Math.round((earned / max) * 10000) / 100
               : undefined,
         },
-        { label: '班级', percent: other(data.tsubcla) },
-        { label: '学校', percent: other(data.tsubsch) },
-        { label: '总体', percent: other(data.tsubtal) },
+        { label: '班级', percent: rates[0].get(row.InfoTitle) },
+        { label: '学校', percent: rates[1].get(row.InfoTitle) },
+        { label: '总体', percent: rates[2].get(row.InfoTitle) },
       ].filter(
         (x): x is { label: string; percent: number } =>
           x.percent !== undefined && x.percent >= 0 && x.percent <= 100,
