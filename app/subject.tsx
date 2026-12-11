@@ -245,37 +245,49 @@ function SubjectStatistics({
 }
 
 function MarkedSheetSection({
-  sheets,
   cacheAccountId,
-  pending,
-  error,
+  revision,
+  examId,
+  subjectId,
+  reportId,
   emptyText,
-  onRetry,
   onPress,
   onLongPress,
 }: {
-  sheets?: AnswerSheet[];
   cacheAccountId: string;
-  pending: boolean;
-  error?: unknown;
+  revision: string;
+  examId: string;
+  subjectId: string;
+  reportId?: string;
   emptyText?: string;
-  onRetry?: () => void;
   onPress: (sheets: AnswerSheet[], index: number) => void;
   onLongPress: (sheet: AnswerSheet) => void;
 }) {
-  if (pending) return null;
+  const client = useQueryClient();
+  const {
+    data: sheets,
+    isPending,
+    error,
+    refetch,
+  } = useQuery(
+    watermarkedAnswerSheetsQueryOptions(
+      client,
+      cacheAccountId,
+      revision,
+      examId,
+      subjectId,
+      reportId,
+    ),
+  );
+  if (isPending) return null;
   if (!sheets?.length) {
     if (error)
       return (
         <View style={{ gap: 8 }}>
           <Text>答题卡加载失败。</Text>
-          <View style={{ flexDirection: 'row' }}>
-            {onRetry ? (
-              <Button compact onPress={onRetry}>
-                重试
-              </Button>
-            ) : null}
-          </View>
+          <Button compact onPress={() => void refetch()}>
+            重试
+          </Button>
         </View>
       );
     return emptyText ? <Text>{emptyText}</Text> : null;
@@ -512,18 +524,6 @@ export default function Subject() {
     enabled: false,
   });
   const examName = examDisplayName(examQuery.data, selectedExamName);
-  const noQuestions = !!query.data && !query.data.questions?.length;
-  const markedQuery = useQuery({
-    ...watermarkedAnswerSheetsQueryOptions(
-      queryClient,
-      accountId,
-      revision,
-      examId,
-      subjectId,
-      reportId,
-    ),
-    enabled: !!revision && noQuestions,
-  });
   const provider = account ? providerRegistry.get(account.providerId) : undefined;
   const hasEssay = query.data?.providerContext?.hasEssayInfo === 'true';
   const essaySupported = provider?.getEssayDetail !== undefined;
@@ -736,16 +736,20 @@ export default function Subject() {
             />
           )}
           {!detail.questions?.length ? (
-            <MarkedSheetSection
-              sheets={markedQuery.data}
-              cacheAccountId={accountId}
-              pending={markedQuery.isPending}
-              error={markedQuery.error}
-              emptyText={answerDetailsEmptyText}
-              onRetry={() => void markedQuery.refetch()}
-              onPress={(sheets, index) => handleSheetPress({ sheets, index, kind: '答题卡' })}
-              onLongPress={setActions}
-            />
+            provider?.getWatermarkedAnswerSheets ? (
+              <MarkedSheetSection
+                cacheAccountId={accountId}
+                revision={revision}
+                examId={examId}
+                subjectId={subjectId}
+                reportId={reportId}
+                emptyText={answerDetailsEmptyText}
+                onPress={(sheets, index) => handleSheetPress({ sheets, index, kind: '答题卡' })}
+                onLongPress={setActions}
+              />
+            ) : answerDetailsEmptyText ? (
+              <Text>{answerDetailsEmptyText}</Text>
+            ) : null
           ) : !questions.length ? (
             <Text style={{ color: tokens.textMuted }}>没有符合条件的题目。</Text>
           ) : null}

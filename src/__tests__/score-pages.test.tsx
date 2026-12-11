@@ -107,6 +107,7 @@ let mockEssay: {
   answerSheets: { subject: string; url: string; watermarked: boolean }[];
 } = { answerSheets: [] };
 let mockStatistics: SubjectStatistic[] = [];
+const mockMarkedOptions = jest.fn();
 let mockSheets: { data?: AnswerSheet[]; isPending?: boolean; error?: unknown } = { data: [] };
 let mockAnswerSheets: AnswerSheet[] = [];
 const mockRefetch = jest.fn();
@@ -114,7 +115,10 @@ let mockScoreError: ProviderError | undefined;
 jest.mock('../services/queries', () => ({
   examResultQueryOptions: () => ({ data: mockResult, error: mockScoreError, refetch: mockRefetch }),
   subjectQueryOptions: () => ({ data: mockSubject, error: mockScoreError, refetch: mockRefetch }),
-  watermarkedAnswerSheetsQueryOptions: () => ({ ...mockSheets, refetch: mockRefetch }),
+  watermarkedAnswerSheetsQueryOptions: () => {
+    mockMarkedOptions();
+    return { ...mockSheets, refetch: mockRefetch };
+  },
   answerSheetsQueryOptions: () => ({
     queryKey: ['answer-sheets'],
     data: mockAnswerSheets,
@@ -1548,15 +1552,42 @@ it('作文卡片按数据出现，原卷入口与科目统计按能力显示', a
   expect(container.textContent).not.toContain('虚构作文题干');
 });
 
+it('概览和折叠状态不挂载水印卡查询，展开逐题明细后才加载', async () => {
+  const get = providerRegistry.get as unknown as jest.Mock;
+  get.mockReturnValue({ getWatermarkedAnswerSheets: jest.fn() });
+  const previous = mockSubject.abilityAnalysis;
+  mockSubject.abilityAnalysis = [{ label: '虚构能力', values: {} }];
+  try {
+    await act(async () => root.render(<Subject />));
+    expect(mockMarkedOptions).not.toHaveBeenCalled();
+    await act(async () =>
+      Array.from(container.querySelectorAll('button'))
+        .find((b) => b.textContent === '逐题明细')!
+        .click(),
+    );
+    expect(mockMarkedOptions).toHaveBeenCalled();
+    mockMarkedOptions.mockClear();
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[aria-label="收起答题详情"]')!.click(),
+    );
+    expect(mockMarkedOptions).not.toHaveBeenCalled();
+  } finally {
+    mockSubject.abilityAnalysis = previous;
+    get.mockReturnValue(undefined);
+  }
+});
+
 it('答题详情在没有逐题与答题卡时给出说明，加载失败可重试，平台已说明时不重复', async () => {
   const get = providerRegistry.get as unknown as jest.Mock;
   try {
     // 加载中保持原样，不提前给结论。
+    get.mockReturnValue({ getWatermarkedAnswerSheets: () => undefined });
     mockSheets = { data: undefined, isPending: true };
     await act(async () => root.render(<Subject />));
     expect(container.textContent).toContain('答题详情');
     expect(container.textContent).not.toContain('平台未提供本科目');
     // 未声明带分数标注答题卡的平台只说明逐题得分缺失。
+    get.mockReturnValue(undefined);
     mockSheets = { data: [] };
     await act(async () => root.render(<Subject />));
     expect(container.textContent).toContain('平台未提供本科目的逐题得分。');

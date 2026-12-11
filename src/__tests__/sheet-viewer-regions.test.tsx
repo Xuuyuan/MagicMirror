@@ -29,6 +29,11 @@ jest.mock('../services/sheet-images', () => ({
   sheetImageErrorMessage: jest.fn(async () => '该考试的图片已被平台归档，暂时无法读取'),
   sheetImageFailureMessage: '图片无法加载或与作答区域不匹配，请关闭后重新获取。',
 }));
+const mockPrefetch = jest.fn((_url: string, onId: (id: number) => void) => {
+  onId(42);
+  return new Promise<boolean>(() => {});
+});
+const mockAbortPrefetch = jest.fn();
 jest.mock('react-native', () => ({
   Modal: ({ visible, children }: { visible: boolean; children: ReactNode }) =>
     visible ? <div>{children}</div> : null,
@@ -36,10 +41,16 @@ jest.mock('react-native', () => ({
     mockViews.push(props);
     return <div data-style={JSON.stringify(props.style)}>{props.children}</div>;
   },
-  Image: (props: ImageProps) => {
-    mockImages.push(props);
-    return <span data-source={props.source.uri} />;
-  },
+  Image: Object.assign(
+    (props: ImageProps) => {
+      mockImages.push(props);
+      return <span data-source={props.source.uri} />;
+    },
+    {
+      prefetch: (url: string, onId: (id: number) => void) => mockPrefetch(url, onId),
+      abortPrefetch: (id: number) => mockAbortPrefetch(id),
+    },
+  ),
   StatusBar: () => null,
   useWindowDimensions: () => ({ width: 400, height: 800 }),
   PanResponder: {
@@ -121,6 +132,33 @@ it('只预取相邻一张受保护图片，关闭时取消并沿用账号缓存'
   expect(request?.signal?.aborted).toBe(false);
   await act(async () => root.render(null));
   expect(request?.signal?.aborted).toBe(true);
+});
+
+it('快速反向翻页只预取前一张，关闭时取消 Android 请求', async () => {
+  jest.useFakeTimers();
+  const pages = [0, 1, 2, 3].map((n) => ({
+    ...sheets[0],
+    region: undefined,
+    url: 'https://fictional.example/' + n + '.jpg',
+  }));
+  await act(async () =>
+    root.render(
+      <SheetViewerModal
+        sheets={pages}
+        initialIndex={2}
+        kind="答题详情"
+        cacheAccountId="owner"
+        onDismiss={jest.fn()}
+      />,
+    ),
+  );
+  await act(async () => button('上一作答区域').click());
+  await act(async () => {
+    jest.advanceTimersByTime(410);
+  });
+  expect(mockPrefetch.mock.calls.map(([url]) => url)).toEqual([pages[0].url]);
+  await act(async () => root.render(null));
+  expect(mockAbortPrefetch).toHaveBeenCalledWith(42);
 });
 
 async function loadRegion() {

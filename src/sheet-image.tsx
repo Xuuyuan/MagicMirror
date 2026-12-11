@@ -339,10 +339,11 @@ export function SheetViewerModal({
     kind,
     items.map((item) => [item.url, item.region]),
   ]);
-  const [page, setPage] = useState<{ key: string; index: number }>();
+  const [page, setPage] = useState<{ key: string; index: number; direction: -1 | 1 }>();
   const index = page?.key === key ? page.index : initialIndex;
   const current = items[index];
-  const adjacent = items[index + 1] ?? items[index - 1];
+  const direction = page?.key === key ? page.direction : initialIndex === items.length - 1 ? -1 : 1;
+  const adjacent = items[index + direction];
   useEffect(() => {
     if (
       !current ||
@@ -353,9 +354,20 @@ export function SheetViewerModal({
     )
       return;
     const controller = new AbortController();
+    let requestId: number | undefined;
     const timer = setTimeout(() => {
       if (!adjacent.headers && !adjacent.downloadWithoutCredentials) {
-        void Image.prefetch(adjacent.url).catch(() => undefined);
+        if (!Image.abortPrefetch) return;
+        // Android supplies the request ID via a callback missing from the shared RN declaration.
+        const prefetch: (url: string, onId: (id: number) => void) => Promise<boolean> =
+          Image.prefetch;
+        void prefetch(adjacent.url, (id) => {
+          requestId = id;
+        })
+          .catch(() => undefined)
+          .finally(() => {
+            requestId = undefined;
+          });
         return;
       }
       void fetchSheetImage(
@@ -373,6 +385,7 @@ export function SheetViewerModal({
     return () => {
       clearTimeout(timer);
       controller.abort();
+      if (requestId !== undefined) Image.abortPrefetch?.(requestId);
     };
   }, [current, adjacent, cacheAccountId]);
   const canSave = !!onLongPress && !current?.region;
@@ -382,7 +395,7 @@ export function SheetViewerModal({
   }
   function turnPage(direction: -1 | 1) {
     const next = index + direction;
-    if (next >= 0 && next < items.length) setPage({ key, index: next });
+    if (next >= 0 && next < items.length) setPage({ key, index: next, direction });
   }
   return (
     <Modal
