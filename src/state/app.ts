@@ -10,10 +10,12 @@ interface AppState {
   seedColor: string;
   debugMode: boolean;
   showAbsentSubjects: boolean;
+  showSubjectRateComparison: boolean;
   showExamStudentName: boolean;
   septnetGradeDisplay: GradeDisplayMode;
   dismissedNotices: string[];
   setShowAbsentSubjects: (show: boolean) => void;
+  setShowSubjectRateComparison: (show: boolean) => void;
   setShowExamStudentName: (show: boolean) => void;
   setSeptnetGradeDisplay: (mode: GradeDisplayMode) => void;
   setTheme: (theme: Theme) => void;
@@ -27,10 +29,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   seedColor: defaultSeedColor,
   debugMode: false,
   showAbsentSubjects: true,
+  showSubjectRateComparison: true,
   showExamStudentName: true,
   septnetGradeDisplay: 'both',
   dismissedNotices: [],
   setShowAbsentSubjects: (showAbsentSubjects) => set({ showAbsentSubjects }),
+  setShowSubjectRateComparison: (showSubjectRateComparison) => set({ showSubjectRateComparison }),
   setShowExamStudentName: (showExamStudentName) => set({ showExamStudentName }),
   setSeptnetGradeDisplay: (septnetGradeDisplay) => set({ septnetGradeDisplay }),
   setTheme: (theme) => set({ theme }),
@@ -59,6 +63,7 @@ const preferenceKeys = [
   'theme',
   'seedColor',
   'showAbsentSubjects',
+  'showSubjectRateComparison',
   'showExamStudentName',
   'septnetGradeDisplay',
   'dismissedNotices',
@@ -105,6 +110,9 @@ export async function hydratePreferences(): Promise<void> {
         : {}),
       ...(typeof record.showAbsentSubjects === 'boolean'
         ? { showAbsentSubjects: record.showAbsentSubjects }
+        : {}),
+      ...(typeof record.showSubjectRateComparison === 'boolean'
+        ? { showSubjectRateComparison: record.showSubjectRateComparison }
         : {}),
       ...(typeof record.showExamStudentName === 'boolean'
         ? { showExamStudentName: record.showExamStudentName }

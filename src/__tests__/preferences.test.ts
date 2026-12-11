@@ -15,13 +15,14 @@ async function freshStore(raw: string | null) {
 it.each([
   null,
   '{"theme":"dark"}',
-  '{"showAbsentSubjects":"false","septnetGradeDisplay":"invalid"}',
+  '{"showAbsentSubjects":"false","showSubjectRateComparison":"false","septnetGradeDisplay":"invalid"}',
   'invalid json',
 ])('缺失或无效偏好保留默认显示方式：%s', async (raw) => {
   const { useAppStore, hydratePreferences } = await freshStore(raw);
   await hydratePreferences();
   expect(useAppStore.getState()).toMatchObject({
     showAbsentSubjects: true,
+    showSubjectRateComparison: true,
     showExamStudentName: true,
     septnetGradeDisplay: 'both',
   });
@@ -31,6 +32,7 @@ it('修改偏好保存全部字段，重启后恢复，仍兼容主题设置', a
   const first = await freshStore('{"theme":"dark","seedColor":"#123456"}');
   await first.hydratePreferences();
   first.useAppStore.getState().setShowAbsentSubjects(false);
+  first.useAppStore.getState().setShowSubjectRateComparison(false);
   first.useAppStore.getState().setShowExamStudentName(false);
   first.useAppStore.getState().setSeptnetGradeDisplay('percentile');
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -41,6 +43,7 @@ it('修改偏好保存全部字段，重启后恢复，仍兼容主题设置', a
     theme: 'dark',
     seedColor: '#123456',
     showAbsentSubjects: false,
+    showSubjectRateComparison: false,
     showExamStudentName: false,
     septnetGradeDisplay: 'percentile',
     dismissedNotices: [],

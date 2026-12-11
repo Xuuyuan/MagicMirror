@@ -11,11 +11,15 @@ export function ScoreDisplaySettings() {
   const tokens = bentoTokens(useTheme());
   const showAbsent = useAppStore((state) => state.showAbsentSubjects);
   const setShowAbsent = useAppStore((state) => state.setShowAbsentSubjects);
+  const showSubjectRateComparison = useAppStore((state) => state.showSubjectRateComparison);
+  const setShowSubjectRateComparison = useAppStore((state) => state.setShowSubjectRateComparison);
   const showExamStudentName = useAppStore((state) => state.showExamStudentName);
   const setShowExamStudentName = useAppStore((state) => state.setShowExamStudentName);
   const gradeDisplay = useAppStore((state) => state.septnetGradeDisplay);
   const setGradeDisplay = useAppStore((state) => state.setSeptnetGradeDisplay);
-  const [openMenu, setOpenMenu] = useState<'absent' | 'student' | 'grade' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'absent' | 'subject-rate' | 'student' | 'grade' | null>(
+    null,
+  );
   const visibilitySettings = [
     {
       id: 'absent',
@@ -23,6 +27,12 @@ export function ScoreDisplaySettings() {
       description: '仅影响部分平台中明确标记有缺考的科目',
       value: showAbsent,
       setValue: setShowAbsent,
+    },
+    {
+      id: 'subject-rate',
+      title: '显示各科得分率对比',
+      value: showSubjectRateComparison,
+      setValue: setShowSubjectRateComparison,
     },
     {
       id: 'student',

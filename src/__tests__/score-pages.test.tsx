@@ -76,19 +76,24 @@ jest.mock('../state/app', () => {
   return {
     useAppStore: create<{
       showAbsentSubjects: boolean;
+      showSubjectRateComparison: boolean;
       showExamStudentName: boolean;
       septnetGradeDisplay: GradeDisplayMode;
       dismissedNotices: string[];
       setShowAbsentSubjects: (show: boolean) => void;
+      setShowSubjectRateComparison: (show: boolean) => void;
       setShowExamStudentName: (show: boolean) => void;
       setSeptnetGradeDisplay: (mode: GradeDisplayMode) => void;
       dismissNotice: (id: string) => void;
     }>((set) => ({
       showAbsentSubjects: true,
+      showSubjectRateComparison: true,
       showExamStudentName: true,
       septnetGradeDisplay: 'both',
       dismissedNotices: [],
       setShowAbsentSubjects: (showAbsentSubjects) => set({ showAbsentSubjects }),
+      setShowSubjectRateComparison: (showSubjectRateComparison) =>
+        set({ showSubjectRateComparison }),
       setShowExamStudentName: (showExamStudentName) => set({ showExamStudentName }),
       setSeptnetGradeDisplay: (septnetGradeDisplay) => set({ septnetGradeDisplay }),
       dismissNotice: (id) =>
@@ -404,6 +409,7 @@ beforeEach(() => {
   mockRouteExamName = undefined;
   useAppStore.setState({
     showAbsentSubjects: true,
+    showSubjectRateComparison: true,
     showExamStudentName: true,
     septnetGradeDisplay: 'both',
     dismissedNotices: [],
@@ -827,6 +833,43 @@ it('成绩显示设置默认显示学生名字，可以切换为隐藏', async (
   await act(async () => hide.click());
   expect(studentSetting().textContent).toBe('隐藏');
   expect(useAppStore.getState().showExamStudentName).toBe(false);
+});
+
+it('可以隐藏和恢复各科得分率对比，科目卡片仍可查看', async () => {
+  const originalSubjects = mockResult.subjects;
+  mockResult.subjects = [...originalSubjects, { subject: '物理', score: 36, maxScore: 50 }];
+  try {
+    await act(async () =>
+      root.render(
+        <>
+          <ScoreDisplaySettings />
+          <Result />
+        </>,
+      ),
+    );
+    const comparison = () =>
+      Array.from(container.querySelectorAll('span')).find(
+        (element) => element.textContent === '各科得分率对比',
+      )?.parentElement;
+    const choose = async (label: string) => {
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[aria-label^="显示各科得分率对比："]')!.click(),
+      );
+      const item = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+      ).find((button) => button.textContent === label)!;
+      await act(async () => item.click());
+    };
+
+    expect(comparison()?.textContent).toContain('物理72%');
+    await choose('隐藏');
+    expect(comparison()).toBeUndefined();
+    expect(container.querySelector('[aria-label="查看物理详情"]')).not.toBeNull();
+    await choose('显示');
+    expect(comparison()?.textContent).toContain('化学65%');
+  } finally {
+    mockResult.subjects = originalSubjects;
+  }
 });
 
 it('隐藏缺考仅过滤明确缺考，保留零分和无分数的正常科目，且切回显示可恢复', async () => {

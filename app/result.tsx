@@ -435,6 +435,7 @@ export default function Result() {
   const account = accounts.find((item) => item.id === accountId);
   const revision = account?.revision;
   const showAbsent = useAppStore((state) => state.showAbsentSubjects);
+  const showSubjectRateComparison = useAppStore((state) => state.showSubjectRateComparison);
   const dismissedNotices = useAppStore((state) => state.dismissedNotices);
   const dismissNotice = useAppStore((state) => state.dismissNotice);
   const [reportId, setReportId] = useState<string>();
@@ -591,7 +592,9 @@ export default function Result() {
           ranking={result.ranking}
           defeatRates={result.defeatRates}
         />
-        <SubjectRateBoard subjects={result.subjects} onSelect={openSubject} />
+        {showSubjectRateComparison ? (
+          <SubjectRateBoard subjects={result.subjects} onSelect={openSubject} />
+        ) : null}
         <View
           style={{
             flexDirection: 'row',
