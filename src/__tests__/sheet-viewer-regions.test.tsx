@@ -96,6 +96,33 @@ afterEach(async () => {
 });
 const button = (label: string) =>
   container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
+it('只预取相邻一张受保护图片，关闭时取消并沿用账号缓存', async () => {
+  jest.useFakeTimers();
+  const pages = [1, 2, 3].map((n) => ({
+    ...sheets[0],
+    region: undefined,
+    url: 'https://fictional.example/' + n + '.jpg',
+    headers: { Authorization: 'fictional' },
+  }));
+  const fetch = jest.mocked(fetchSheetImage);
+  fetch.mockClear();
+  await act(async () =>
+    root.render(
+      <SheetViewerModal sheets={pages} cacheAccountId="fictional-owner" onDismiss={jest.fn()} />,
+    ),
+  );
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([pages[0].url]);
+  await act(async () => {
+    jest.advanceTimersByTime(410);
+  });
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([pages[0].url, pages[1].url]);
+  const request = fetch.mock.calls[1][4];
+  expect(request?.accountId).toBe('fictional-owner');
+  expect(request?.signal?.aborted).toBe(false);
+  await act(async () => root.render(null));
+  expect(request?.signal?.aborted).toBe(true);
+});
+
 async function loadRegion() {
   await act(async () =>
     mockImages.at(-1)!.onLoad({ nativeEvent: { source: { width: 1000, height: 700 } } }),
