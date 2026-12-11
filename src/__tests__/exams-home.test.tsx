@@ -1,5 +1,6 @@
 /** @jest-environment jsdom */
 import { act, type ReactNode } from 'react';
+import { cleanupQueryPage, deferred, settle } from './query-test-utils';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import ExamsHome from '../../app/(tabs)/index';
 import type { ExamSummary, LocalAccount, StudentProfile } from '../domain/models';
@@ -238,25 +239,7 @@ beforeEach(() => {
   root = createRoot(container);
 });
 
-afterEach(async () => {
-  await act(async () => root.unmount());
-  client.clear();
-  container.remove();
-});
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-
-async function settle() {
-  await act(async () => {
-    await new Promise((done) => setTimeout(done, 0));
-  });
-}
+afterEach(() => cleanupQueryPage(root, client, container));
 
 async function render() {
   await act(async () =>

@@ -1,5 +1,6 @@
 /** @jest-environment jsdom */
 import { act, type ReactNode } from 'react';
+import { cleanupQueryPage, deferred, settle } from './query-test-utils';
 import { InfiniteQueryObserver, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ExamSearchForm } from '../../app/exam-search';
 import {
@@ -118,18 +119,6 @@ let container: HTMLDivElement;
 let root: Root;
 let client: QueryClient;
 const examsKey = ['account', 'fictional', 'r1', 'exams'];
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((r) => {
-    resolve = r;
-  });
-  return { promise, resolve };
-}
-async function settle() {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-}
 async function render() {
   await act(async () =>
     root.render(
@@ -188,11 +177,7 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
 });
-afterEach(async () => {
-  await act(async () => root.unmount());
-  client.clear();
-  container.remove();
-});
+afterEach(() => cleanupQueryPage(root, client, container));
 
 it('先核对再确认；连续点击只绑定一次，刷新列表后返回', async () => {
   const list = jest.fn().mockResolvedValue({ pages: [[]], pageParams: [0] });

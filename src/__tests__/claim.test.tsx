@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
+import { cleanupQueryPage, settle } from './query-test-utils';
 import Claim from '../../app/claim';
 import type { AuthSession } from '../domain/models';
 import type { ScoreProvider } from '../providers/types';
@@ -133,10 +134,9 @@ it.each([true, false])(
           <Claim />
         </QueryClientProvider>,
       );
-    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
     try {
       await act(async () => render());
-      await act(settle);
+      await settle();
       await act(async () => findButton(container, '考号：fictional-code').click());
       await act(async () => findButton(container, '确认认领').click());
       expect(mockClaim).toHaveBeenCalledTimes(1);
@@ -147,12 +147,9 @@ it.each([true, false])(
         mockRevision = 'r2';
         mockIsFocused.mockReturnValue(false);
         await act(async () => render());
-        await act(settle);
-      }
-      await act(async () => {
-        finishClaim();
         await settle();
-      });
+      }
+      await settle(() => finishClaim());
 
       for (const key of affected) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
       for (const key of [...unrelated, candidateKey])
@@ -161,9 +158,7 @@ it.each([true, false])(
       expect(mockBack).toHaveBeenCalledTimes(focused ? 1 : 0);
       if (!focused) expect(findButton(container, '确认认领').disabled).toBe(true);
     } finally {
-      await act(async () => root.unmount());
-      client.clear();
-      container.remove();
+      await cleanupQueryPage(root, client, container);
     }
   },
 );
