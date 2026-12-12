@@ -16,26 +16,19 @@ export function throwIfAborted(signal?: AbortSignal | null): void {
   error.name = 'AbortError';
   throw error;
 }
-export async function requestWithTimeout(
-  transport: FetchTransport,
-  url: string,
-  init: RequestInit = {},
-  timeoutMs = 15000,
-  policy?: { sensitive?: boolean },
-): Promise<Response> {
-  throwIfAborted(init.signal);
-  const controller = new AbortController();
-  let timedOut = false;
+function prepareDiagnostics(url: string, init: RequestInit, sensitive: boolean) {
+  if (!debugModeEnabled()) return;
   const started = Date.now();
   const endpoint = diagnosticEndpoint(url);
   const headers = new Headers(init.headers);
-  const debug = debugModeEnabled() && !policy?.sensitive;
+  const debug = !sensitive;
+  const body = debug ? debugBody(init.body) : undefined;
   const request = debug
     ? {
         url,
         method: init.method ?? 'GET',
         headers: Object.fromEntries(headers.entries()),
-        ...(debugBody(init.body) !== undefined ? { body: debugBody(init.body) } : {}),
+        ...(body !== undefined ? { body } : {}),
       }
     : undefined;
   const ua = headers.get('User-Agent') ?? '';
@@ -78,6 +71,20 @@ export async function requestWithTimeout(
         : {}),
     });
   };
+  return { record, endpoint };
+}
+
+export async function requestWithTimeout(
+  transport: FetchTransport,
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 15000,
+  policy?: { sensitive?: boolean },
+): Promise<Response> {
+  throwIfAborted(init.signal);
+  const controller = new AbortController();
+  let timedOut = false;
+  const diagnostics = prepareDiagnostics(url, init, !!policy?.sensitive);
   const timeout = setTimeout(() => {
     timedOut = true;
     controller.abort();
@@ -88,6 +95,8 @@ export async function requestWithTimeout(
   else upstream?.addEventListener('abort', abort, { once: true });
   try {
     const response = await transport(url, { ...init, signal: controller.signal });
+    if (!diagnostics) return response;
+    const { record, endpoint } = diagnostics;
     await record('response', response.status, response);
     const finalEndpoint = response.url ? diagnosticEndpoint(response.url) : undefined;
     if (finalEndpoint && finalEndpoint !== endpoint)
@@ -99,8 +108,9 @@ export async function requestWithTimeout(
       });
     return response;
   } catch (error) {
+    if (!diagnostics) throw error;
     const message = error instanceof Error ? error.message : '';
-    await record(
+    await diagnostics.record(
       timedOut
         ? 'timeout'
         : upstream?.aborted

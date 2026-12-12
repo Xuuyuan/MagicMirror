@@ -1,5 +1,6 @@
 import {
   clearDiagnostics,
+  droppedDiagnostics,
   diagnosticSnapshot,
   recordDiagnostic,
   recordWebViewMessage,
@@ -14,6 +15,18 @@ describe('debug diagnostics', () => {
   afterAll(() => {
     clearDiagnostics();
     setDiagnosticDebugMode(false);
+  });
+
+  it('达到容量后淘汰整条旧记录，关闭调试时释放正文和计数', () => {
+    setDiagnosticDebugMode(true);
+    const event = { at: 'now', endpoint: 'test', outcome: 'ok', detail: 'x'.repeat(2200000) };
+    recordDiagnostic(event);
+    recordDiagnostic({ ...event, at: 'later' });
+    expect(droppedDiagnostics()).toBe(1);
+    expect(diagnosticSnapshot().map((e) => [e.at, e.detail?.length])).toEqual([['later', 2200000]]);
+    setDiagnosticDebugMode(false);
+    expect(diagnosticSnapshot()).toEqual([]);
+    expect(droppedDiagnostics()).toBe(0);
   });
 
   it('does not retain events before debug mode is enabled', () => {

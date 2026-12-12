@@ -14,10 +14,27 @@ type Diagnostic = {
   request?: { url: string; method: string; headers: Record<string, string>; body?: string };
   response?: { status?: number; headers: Record<string, string>; body?: string };
 };
-const events: Diagnostic[] = [];
+// 以 UTF-16 代码单元估算文本占用，不为统计容量再序列化一次完整响应。
+const maxCharacters = 4 * 1024 * 1024;
+const events: { event: Diagnostic; size: number }[] = [];
+let characters = 0;
+let dropped = 0;
+export function droppedDiagnostics() {
+  return dropped;
+}
+let generation = 0;
+const listeners = new Set<() => void>();
+export function diagnosticGeneration() {
+  return generation;
+}
+export function subscribeDiagnosticReset(listener: () => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
 let debugMode = false;
 export function setDiagnosticDebugMode(enabled: boolean): void {
   debugMode = enabled;
+  if (!enabled) clearDiagnostics();
 }
 export function debugModeEnabled(): boolean {
   return debugMode;
@@ -71,9 +88,25 @@ export function diagnosticEndpoint(url: string): string {
     return 'net/other';
   }
 }
+function textSize(value: unknown): number {
+  if (typeof value === 'string') return value.length;
+  if (!value || typeof value !== 'object') return 0;
+  return Object.entries(value).reduce(
+    (total, [key, item]) => total + key.length + textSize(item),
+    0,
+  );
+}
+
 export function recordDiagnostic(event: Diagnostic): void {
   if (!debugModeEnabled()) return;
-  events.push(event);
+  const size = textSize(event);
+  // 逐条淘汰，单条超限也保留最新完整记录。
+  while (events.length && (events.length >= 1000 || characters + size > maxCharacters)) {
+    characters -= events.shift()!.size;
+    dropped++;
+  }
+  events.push({ event, size });
+  characters += size;
 }
 
 export function diagnosticMethod(value: unknown): string {
@@ -95,10 +128,14 @@ export function diagnosticVirtualState(value: unknown): string {
   return 'other';
 }
 export function diagnosticSnapshot(): Diagnostic[] {
-  return events.map((event) => ({ ...event }));
+  return events.map(({ event }) => ({ ...event }));
 }
 export function clearDiagnostics(): void {
   events.length = 0;
+  characters = 0;
+  dropped = 0;
+  generation++;
+  listeners.forEach((listener) => listener());
 }
 
 /**
