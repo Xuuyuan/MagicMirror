@@ -18,10 +18,15 @@ const mockCheck = jest.fn();
 const mockDownload = jest.fn();
 const mockInstall = jest.fn();
 const mockMarkdown = jest.fn();
+const mockLoadMarkdown = jest.fn();
 jest.mock('react-native-markdown-display', () => {
-  return function Markdown({ children }: { children: string }) {
-    mockMarkdown(children);
-    return <span>{children}</span>;
+  mockLoadMarkdown();
+  return {
+    __esModule: true,
+    default: function Markdown({ children }: { children: string }) {
+      mockMarkdown(children);
+      return <span>{children}</span>;
+    },
   };
 });
 jest.mock('../services/updates', () => ({
@@ -67,6 +72,10 @@ const release: UpdateRelease = {
 const downloadedUri = 'file:///test/update.apk';
 let container: HTMLDivElement;
 let root: Root;
+
+beforeAll(() => {
+  expect(mockLoadMarkdown).not.toHaveBeenCalled();
+});
 
 it('offers a new verified download when the cached APK disappears', async () => {
   await openRelease();
@@ -241,6 +250,7 @@ it('waits for APK verification even after the native download reports 100 percen
   await act(async () => verified(downloadedUri));
   expect(button('安装')).toBeDefined();
   expect(mockMarkdown).toHaveBeenCalledTimes(1);
+  expect(mockLoadMarkdown).toHaveBeenCalledTimes(1);
   expect(mockMarkdown).toHaveBeenCalledWith(release.notes);
 });
 

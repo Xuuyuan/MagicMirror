@@ -226,7 +226,7 @@ function AccountQuickSwitcherSheet({
       <View style={{ gap: spacing.sm }}>
         {accounts.map((account) => {
           const isCurrent = active?.id === account.id;
-          const name = providerRegistry.get(account.providerId)?.metadata.name ?? '平台不可用';
+          const name = providerRegistry.catalog.get(account.providerId)?.name ?? '平台不可用';
           return (
             <BentoCard
               key={account.id}
@@ -434,7 +434,8 @@ export default function ExamsHome() {
   const queryClient = useQueryClient();
   const [switcherOpen, setSwitcherOpen] = useState(false);
 
-  const yearsSupported = !!active && !!providerRegistry.get(active.providerId)?.getAcademicYears;
+  const provider = active && providerRegistry.get(active.providerId);
+  const yearsSupported = !!provider?.getAcademicYears;
   const years = useQuery(
     academicYearsQueryOptions(active?.id ?? '', active?.revision, yearsSupported),
   );
@@ -447,17 +448,9 @@ export default function ExamsHome() {
   };
   const query = useInfiniteQuery(examOptions);
 
-  const claimsSupported =
-    !!active &&
-    !storageError &&
-    providerRegistry.get(active.providerId)?.getUnclaimedExams !== undefined;
-  const searchSupported =
-    !!active && !storageError && supportsExamBinding(providerRegistry.get(active.providerId));
-  const officialH5Supported =
-    debugMode &&
-    !!active &&
-    !storageError &&
-    providerRegistry.get(active.providerId)?.getOfficialH5Bootstrap !== undefined;
+  const claimsSupported = !storageError && !!provider?.getUnclaimedExams;
+  const searchSupported = !storageError && supportsExamBinding(provider);
+  const officialH5Supported = debugMode && !storageError && !!provider?.getOfficialH5Bootstrap;
 
   const unclaimed = useQuery({
     ...unclaimedExamsQueryOptions(active?.id ?? '', active?.revision),
@@ -499,8 +492,7 @@ export default function ExamsHome() {
 
   const accountId = active?.id;
   const revision = active?.revision;
-  const showExtras =
-    !!active && !storageError && !!providerRegistry.get(active.providerId)?.getExamExtras;
+  const showExtras = !storageError && !!provider?.getExamExtras;
   const [visiblePages, setVisiblePages] = useState<number[]>([0]);
   const pageByExam = useMemo(() => {
     const indices = new Map<string, number>();

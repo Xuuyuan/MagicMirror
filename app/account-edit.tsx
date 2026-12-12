@@ -9,13 +9,18 @@ import { accountStorage } from '@/src/storage/accounts';
 import { authenticateAccount } from '@/src/services/accounts';
 import { prepareWebLoginCredentials } from '@/src/services/web-login-draft';
 import { providerRegistry } from '@/src/providers/registry';
-import type { ScoreProviderMetadata } from '@/src/providers/types';
+import type { ProviderLabel } from '@/src/providers/catalog';
 import { radius } from '@/src/theme';
 import { Screen, Header, Body, Card, LoadingState, backOrHome } from '@/src/ui';
 
-function providerSelectionName(metadata: ScoreProviderMetadata) {
+function providerSelectionName(metadata: ProviderLabel) {
   return metadata.remark ? `${metadata.name}（${metadata.remark}）` : metadata.name;
 }
+
+const providerOptions = Array.from(providerRegistry.catalog, ([id, label]) => ({
+  value: id,
+  label: providerSelectionName(label),
+}));
 
 export default function AccountEdit() {
   const { id } = useLocalSearchParams<{ id?: string }>();
@@ -44,11 +49,11 @@ function AccountForm({ id }: { id?: string }) {
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [loginMethod, setLoginMethod] = useState<string>();
 
-  const selectedProvider = providerRegistry.get(providerId);
+  const selectedProvider = loading ? undefined : providerRegistry.get(providerId);
   const providerName = selectedProvider
     ? providerSelectionName(selectedProvider.metadata)
     : providerId;
-  const tokenSupported = providerRegistry.get(providerId)?.authenticateWithToken !== undefined;
+  const tokenSupported = selectedProvider?.authenticateWithToken !== undefined;
   const canReusePassword =
     !!savedPasswordIdentity &&
     savedPasswordIdentity.providerId === providerId &&
@@ -188,10 +193,7 @@ function AccountForm({ id }: { id?: string }) {
             <InlineSelect
               label={providerName}
               value={providerId}
-              options={providerRegistry.list().map(({ metadata }) => ({
-                value: metadata.id,
-                label: providerSelectionName(metadata),
-              }))}
+              options={providerOptions}
               disabled={busy}
               open={providerMenu}
               onOpenChange={setProviderMenu}

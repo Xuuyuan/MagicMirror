@@ -1,5 +1,6 @@
 import { CryptoDigestAlgorithm, digestStringAsync, getRandomBytes } from 'expo-crypto';
 import { z } from 'zod';
+import { providerLabels } from './catalog';
 import {
   ProviderError,
   type AnswerSheet,
@@ -801,7 +802,7 @@ export function createRuiyaProvider(
 ): ScoreProvider {
   const host = options.host ?? defaultHost;
   const providerId = options.providerId ?? defaultProviderId;
-  const platformLabel = options.platformLabel ?? '睿芽';
+  const platformLabel = options.platformLabel ?? providerLabels.ruiya.name;
   const system = options.system ?? '1';
   /** 平台 Cookie 容器模式下 Cookie 由容器携带，请求不再手工附加 Cookie 头。 */
   const platformCookieJar = options.platformCookieJar ?? false;

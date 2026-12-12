@@ -38,7 +38,7 @@ jest.mock('../providers/registry', () => {
   return {
     providerRegistry: {
       get: (id: string) => providers.find((provider) => provider.metadata.id === id),
-      list: () => providers,
+      catalog: new Map(providers.map(({ metadata }) => [metadata.id, metadata])),
     },
   };
 });

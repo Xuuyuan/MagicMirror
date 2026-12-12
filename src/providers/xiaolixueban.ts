@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { providerLabels } from './catalog';
 import {
   ProviderError,
   type AnswerSheet,
@@ -45,7 +46,7 @@ import { numericScore, parseValidated } from './codec';
  */
 
 const providerId = 'xiaolixueban';
-const providerName = '小力学伴';
+const providerName = providerLabels[providerId].name;
 const portalHost = 'https://school.nicezhuanye.com';
 const reportHost = 'https://m.nicezhuanye.com';
 const ssoHost = 'https://nicezhuanye.dongni100.com';
@@ -1276,8 +1277,7 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
   return {
     metadata: {
       id: providerId,
-      name: providerName,
-      remark: '好专业/懂你教育',
+      ...providerLabels[providerId],
       description: '查询官方考试报告、单科成绩与答题卡（家长手机号登录）。',
       officialDomain: portalHost,
     },

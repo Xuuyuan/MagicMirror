@@ -20,7 +20,6 @@ import {
   Text,
   useTheme,
 } from 'react-native-paper';
-import Markdown from 'react-native-markdown-display';
 import {
   checkForUpdate,
   downloadUpdate,
@@ -64,6 +63,9 @@ function releaseAssetKey(release: UpdateRelease): string {
 
 const ReleaseNotes = memo(function ReleaseNotes({ notes }: { notes: string }) {
   const theme = useTheme();
+  type MarkdownModule = typeof import('react-native-markdown-display');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports -- 仅在首次展示更新说明时初始化 Markdown 解析器
+  const { default: Markdown } = require('react-native-markdown-display') as MarkdownModule;
   return (
     <Markdown style={{ body: { color: theme.colors.onSurface, fontSize: 14 } }}>{notes}</Markdown>
   );

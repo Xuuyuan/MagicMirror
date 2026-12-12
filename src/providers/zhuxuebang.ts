@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { providerLabels } from './catalog';
 import {
   ProviderError,
   type AnswerSheet,
@@ -667,8 +668,7 @@ export function createZhuxuebangProvider(
   return {
     metadata: {
       id: providerId,
-      name: '助学帮',
-      remark: '五岳阅卷',
+      ...providerLabels[providerId],
       officialDomain: queryHost,
       description: '支持网页版登录与小程序登录；直连助学帮官方服务，查询本人已绑定考试。',
     },

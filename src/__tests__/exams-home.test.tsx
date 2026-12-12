@@ -38,6 +38,7 @@ jest.mock('../accounts-context', () => ({
 }));
 jest.mock('../providers/registry', () => ({
   providerRegistry: {
+    catalog: new Map([['fictional-septnet', { name: '虚构平台' }]]),
     get: () => ({
       metadata: { name: '虚构平台' },
       getExamExtras: mockSupportsExtras ? mockExtras : undefined,

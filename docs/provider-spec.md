@@ -1,6 +1,6 @@
 # Provider 规范
 
-Provider 元数据可通过 `remark` 提供平台别名或说明，仅在平台选择控件显示为“名称（备注）”；主界面、账号切换和账号列表继续使用 `metadata.name`。
+在 `src/providers/catalog.ts` 登记平台 ID、名称及可选的 `remark`，并在 `src/providers/registry.ts` 注册对应的同步加载函数。迁移账号和展示平台名称只需读取 `providerRegistry.catalog`，使用平台能力时再通过 `providerRegistry.get(id)` 加载实现。仅平台选择控件显示“名称（备注）”，主界面、账号切换和账号列表只显示名称。
 
 需要交互认证的平台可提供 `webLogin`（官方入口、允许的来源、最小会话桥接脚本与官方验证方法）。账号使用 `authMode=webview`，不收集密码；会话验证后展示当前学生，用户确认后才保存到安全存储。取消、迟到消息、不同家长或学生、revision/旧 Token 变化均不能覆盖原账号。该模式失效后由用户重新网页登录，不隐式降级为密码登录或手工 Token 登录。
 

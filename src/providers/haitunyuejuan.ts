@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { providerLabels } from './catalog';
 import {
   ProviderError,
   type AuthSession,
@@ -368,7 +369,7 @@ export function createHaitunyuejuanProvider(options: HaitunyuejuanOptions = {}):
   return {
     metadata: {
       id: providerId,
-      name: '海豚阅卷',
+      ...providerLabels[providerId],
       description: '直连官方学生端服务；手机号密码登录，支持名次、逐题小分与答题卡。',
       officialDomain: host,
     },

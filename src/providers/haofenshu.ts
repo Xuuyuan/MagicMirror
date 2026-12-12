@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { providerLabels } from './catalog';
 import {
   ProviderError,
   type AnswerSheet,
@@ -716,7 +717,7 @@ export function createHaofenshuProvider(
   return {
     metadata: {
       id: providerId,
-      name: roleType === 1 ? '好分数学生版' : '好分数家长版',
+      ...providerLabels[providerId],
       description: '实验接入：仅查询当前绑定学生；每页 5 场考试。',
       officialDomain: host,
     },

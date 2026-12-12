@@ -1,5 +1,6 @@
 import * as Crypto from 'expo-crypto';
 import { z } from 'zod';
+import { providerLabels } from './catalog';
 import {
   ProviderError,
   type AnswerSheet,
@@ -798,7 +799,7 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
   const provider: ScoreProvider = {
     metadata: {
       id,
-      name: '智学网',
+      ...providerLabels[id],
       description: '官方网页登录，支持当前学生与历史学年成绩',
       officialDomain: www,
     },

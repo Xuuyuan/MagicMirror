@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { providerLabels } from './catalog';
 import { ecb, gcm } from '@noble/ciphers/aes.js';
 import { CryptoDigestAlgorithm, digestStringAsync, getRandomBytes } from 'expo-crypto';
 import {
@@ -899,8 +900,7 @@ export function createSeptnetProvider(options: SeptnetOptions = {}): ScoreProvid
   return {
     metadata: {
       id: providerId,
-      name: '七天学堂',
-      remark: '七天网络',
+      ...providerLabels[providerId],
       description: '支持官方APP登录与小程序登录；使用账号密码直连官方服务。',
       officialDomain: host,
     },

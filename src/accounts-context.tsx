@@ -58,7 +58,7 @@ export function AccountsProvider({ children }: { children: ReactNode }) {
   }, []);
   useEffect(() => {
     void accountStorage
-      .migrate(providerRegistry.list().map((provider) => provider.metadata.id))
+      .migrate([...providerRegistry.catalog.keys()])
       .then(reload)
       .catch(() => {
         setError('旧账号迁移失败，请重试。原有数据未清除。');

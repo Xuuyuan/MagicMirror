@@ -63,7 +63,7 @@ export default function AccountsTab() {
         {accounts.map((account) => {
           const isCurrent = active?.id === account.id;
           const providerName =
-            providerRegistry.get(account.providerId)?.metadata.name ?? '平台不可用';
+            providerRegistry.catalog.get(account.providerId)?.name ?? '平台不可用';
           return (
             <BentoCard
               key={account.id}
