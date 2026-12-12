@@ -3,6 +3,7 @@ import {
   v25Trend,
   v25QuestionReport,
   resolveReportPlan,
+  paperReportPlan,
   v25Sections,
   normalizeV25Sheet,
   v25MetricTrend,
@@ -22,6 +23,16 @@ const plan = {
   modules: ['completeReportMain_v2025', 'examLevelTrend_v2025', 'examSubjectBalance_v2025'],
   permissions,
 };
+it('单科配置并行获取权限和模块，并保留权限失败', async () => {
+  const denied = new ProviderError('RESTRICTED', '无权限');
+  const request = jest.fn(async (path: string) => {
+    if (path.endsWith('Permission')) throw denied;
+    return [{ code: 'topicAnswerSituation_v2025' }];
+  });
+  const pending = paperReportPlan(request, plan, 'exam');
+  expect(request).toHaveBeenCalledTimes(2);
+  await expect(pending).rejects.toBe(denied);
+});
 it('sums complete top-level school averages without dividing by the question count or summing children', () => {
   const raw = {
     answerInfoDTOList: [

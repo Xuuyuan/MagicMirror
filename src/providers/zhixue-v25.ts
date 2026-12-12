@@ -74,18 +74,18 @@ export async function paperReportPlan(
   plan: Extract<ZhixueReportPlan, { version: 'v25' }>,
   examId: string,
 ) {
-  const permissions = parse(
-    permissionSchema,
-    await request('common/queryModuleIndicatorPermission', { examId }),
-  );
-  const modules = parse(
-    modulesSchema,
-    await request('common/getModules', {
+  const [permissionData, moduleData] = await Promise.allSettled([
+    request('common/queryModuleIndicatorPermission', { examId }),
+    request('common/getModules', {
       examId,
       tag: 'ZXB_REPORT_PAPER_V25',
       reportTag: 'ZXB_NEW_REPORT',
     }),
-  ).map((m) => m.code);
+  ]);
+  if (permissionData.status === 'rejected') throw permissionData.reason;
+  if (moduleData.status === 'rejected') throw moduleData.reason;
+  const permissions = parse(permissionSchema, permissionData.value);
+  const modules = parse(modulesSchema, moduleData.value).map((m) => m.code);
   return { ...plan, modules, permissions };
 }
 export const v25Controls = z.object({

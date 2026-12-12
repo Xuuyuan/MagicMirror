@@ -931,6 +931,10 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
               : undefined,
           providerContext: config.permissions.showScoreFlag ? detail.providerContext : undefined,
         };
+        // 权限确认后同步启动趋势分析。提前接住拒绝，避免小题失败时留下未处理的异常。
+        const sectionsTask = Promise.allSettled([
+          reports(session, exam, options, undefined, subject, plan, undefined, config),
+        ]);
         let questions: ReturnType<typeof zhixueQuestions> = { questions: [] };
         let averageScore: number | undefined;
         if (
@@ -992,16 +996,10 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
             }
           }
         } else questions.questionNotice = '智学网未开放本场考试的小题作答模块';
-        const reportSections = await reports(
-          session,
-          exam,
-          options,
-          undefined,
-          subject,
-          plan,
-          undefined,
-          config,
-        );
+        const [sections] = await sectionsTask;
+        throwIfAborted(options?.signal);
+        if (sections.status === 'rejected') throw sections.reason;
+        const reportSections = sections.value;
         await verify(session, options);
         return {
           ...visibleDetail,
