@@ -36,6 +36,7 @@ import {
   resolveReportPlan,
   parseReportPlan,
   paperReportPlan,
+  readReportConfig,
   readControls,
   v25Controls,
   v25Sections,
@@ -514,19 +515,16 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
   ) {
     const modern = modernRequest(session, options);
     // 新版模块使用固定官方域名；其余请求仍须等考试路由通过白名单校验。
-    const [routing, modules] = await Promise.allSettled([
+    const [host, modules] = await readReportConfig(
       route?.() ?? examHost(session, exam.examId, options),
       examReportModules(modern, exam.examId),
-    ]);
-    throwIfAborted(options?.signal);
-    if (routing.status === 'rejected') throw routing.reason;
-    if (modules.status === 'rejected') throw modules.reason;
-    const host = routing.value;
+      options?.signal,
+    );
     const plan = await resolveReportPlan(
       modern,
       (path, params) => request(host, path, session.accessToken, params, options),
       exam.examId,
-      modules.value,
+      modules,
     );
     const main = parse(
       resultSchema,
@@ -645,7 +643,13 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
     const plan = subject && subjectPlan(subject);
     if (plan?.version === 'v25') {
       const config =
-        prepared ?? (await paperReportPlan(modernRequest(session, options), plan, exam.examId));
+        prepared ??
+        (await paperReportPlan(
+          modernRequest(session, options),
+          plan,
+          exam.examId,
+          options?.signal,
+        ));
       if (
         !config.modules.includes('paperCheckSheet_v2025') ||
         !readControls(subject?.providerContext).showDownloadOriginalPaper ||
@@ -711,7 +715,12 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
       const config =
         prepared ??
         (subject
-          ? await paperReportPlan(modernRequest(session, options), plan, exam.examId)
+          ? await paperReportPlan(
+              modernRequest(session, options),
+              plan,
+              exam.examId,
+              options?.signal,
+            )
           : plan);
       const fields = subject ? readControls(subject.providerContext) : controls;
       const oldCode = subject ? 'paperLevelTrend' : 'examLevelTrend';
@@ -1047,7 +1056,7 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
       const plan = subjectPlan(subject);
       if (plan?.version === 'v25') {
         const req = modernRequest(session, options);
-        const config = await paperReportPlan(req, plan, exam.examId);
+        const config = await paperReportPlan(req, plan, exam.examId, options?.signal);
         const visibleDetail = {
           ...detail,
           score:

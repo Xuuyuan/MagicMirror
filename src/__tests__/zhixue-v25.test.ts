@@ -33,6 +33,24 @@ it('单科配置并行获取权限和模块，并保留权限失败', async () =
   expect(request).toHaveBeenCalledTimes(2);
   await expect(pending).rejects.toBe(denied);
 });
+it.each(['SESSION_EXPIRED', 'RESTRICTED', 'INVALID_CREDENTIALS'] as const)(
+  '单科权限查询断网时保留模块返回的 %s',
+  async (code) => {
+    const denied = new ProviderError(code, '授权失败');
+    const request = jest.fn(async (path: string) => {
+      if (path.endsWith('Permission')) throw new ProviderError('NETWORK', '断网', true);
+      throw denied;
+    });
+    await expect(paperReportPlan(request, plan, 'exam')).rejects.toBe(denied);
+  },
+);
+it('取消单科配置查询优先于并发授权错误', async () => {
+  const controller = new AbortController();
+  const request = jest.fn().mockRejectedValue(new ProviderError('RESTRICTED', '无权限'));
+  const pending = paperReportPlan(request, plan, 'exam', controller.signal);
+  controller.abort();
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+});
 it('sums complete top-level school averages without dividing by the question count or summing children', () => {
   const raw = {
     answerInfoDTOList: [

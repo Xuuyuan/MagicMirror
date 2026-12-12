@@ -454,6 +454,19 @@ it('loads modern modules alongside the exam route but blocks follow-up requests 
     transport.mock.calls.map(([url]) => new URL(String(url)).pathname.split('/').pop()),
   ).toEqual(['getUserInfo', 'getHostByBusinessId', 'getModules']);
 });
+it.each([
+  [3001, 'SESSION_EXPIRED'],
+  [1111, 'RESTRICTED'],
+  [40217, 'NETWORK'],
+] as const)('路由断网时仍优先处理模块授权错误 %s', async (errorCode, code) => {
+  const encoded = await examId();
+  const { provider, transport } = setup((url) => {
+    if (url.pathname.endsWith('/getHostByBusinessId')) throw new Error('offline');
+    if (url.pathname.endsWith('/getModules')) return { errorCode };
+  });
+  await expect(provider.getExamResult(session, encoded)).rejects.toMatchObject({ code });
+  expect(transport).toHaveBeenCalledTimes(3);
+});
 it('shares only concurrent homepage checks and reuses the selected year between fresh identity checks', async () => {
   const { provider, transport } = setup((url) => {
     if (url.pathname.endsWith('/getUserExamList'))

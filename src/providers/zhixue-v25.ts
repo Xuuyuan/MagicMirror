@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ProviderError, type ReportSection, type QuestionScore } from '../domain/models';
 import { parseValidated } from './codec';
+import { isLoginRequiredError } from '../services/errors';
 import { throwIfAborted } from '../services/http';
 
 export type ReportRequest = (
@@ -73,23 +74,45 @@ export async function resolveReportPlan(
   return { version: 'legacy', modules };
 }
 
+/** 模块拒绝访问时不能被并发网络错误遮盖，否则成绩页会继续展示旧缓存。 */
+export async function readReportConfig<T, U>(
+  primary: Promise<T>,
+  modules: Promise<U>,
+  signal?: AbortSignal,
+): Promise<[T, U]> {
+  const [first, second] = await Promise.allSettled([primary, modules]);
+  throwIfAborted(signal);
+  for (const result of [first, second]) {
+    if (result.status !== 'rejected') continue;
+    const error: unknown = result.reason;
+    if (
+      isLoginRequiredError(error) ||
+      (error instanceof ProviderError && error.code === 'RESTRICTED')
+    )
+      throw error;
+  }
+  if (first.status === 'rejected') throw first.reason;
+  if (second.status === 'rejected') throw second.reason;
+  return [first.value, second.value];
+}
+
 export async function paperReportPlan(
   request: ReportRequest,
   plan: Extract<ZhixueReportPlan, { version: 'v25' }>,
   examId: string,
+  signal?: AbortSignal,
 ) {
-  const [permissionData, moduleData] = await Promise.allSettled([
+  const [permissionData, moduleData] = await readReportConfig(
     request('common/queryModuleIndicatorPermission', { examId }),
     request('common/getModules', {
       examId,
       tag: 'ZXB_REPORT_PAPER_V25',
       reportTag: 'ZXB_NEW_REPORT',
     }),
-  ]);
-  if (permissionData.status === 'rejected') throw permissionData.reason;
-  if (moduleData.status === 'rejected') throw moduleData.reason;
-  const permissions = parse(permissionSchema, permissionData.value);
-  const modules = parse(modulesSchema, moduleData.value).map((m) => m.code);
+    signal,
+  );
+  const permissions = parse(permissionSchema, permissionData);
+  const modules = parse(modulesSchema, moduleData).map((m) => m.code);
   return { ...plan, modules, permissions };
 }
 export const v25Controls = z.object({
