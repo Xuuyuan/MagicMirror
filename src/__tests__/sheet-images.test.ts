@@ -340,6 +340,32 @@ describe('答题卡图片缓存', () => {
     expect(fileSystem.files.has(first)).toBe(false);
   });
 
+  it('批量释放超限图片只补扫一次，活跃图片保持可读', async () => {
+    await jest.isolateModulesAsync(async () => {
+      const cache = jest.requireActual<typeof import('@/src/services/sheet-images')>(
+        '@/src/services/sheet-images',
+      );
+      const fs = jest.requireMock('expo-file-system') as typeof fileSystem & {
+        File: { prototype: { info: () => unknown; size: number } };
+      };
+      const info = jest.spyOn(fs.File.prototype, 'info');
+      jest.spyOn(fs.File.prototype, 'size', 'get').mockReturnValue(4 * 1024 * 1024);
+      const releases: (() => void)[] = [];
+      for (let i = 0; i < 24; i++) {
+        await cache.downloadSheetImage(`https://example.test/batch-${i}.png`, undefined, false, {
+          accountId: 'batch',
+          retain: (release) => releases.push(release),
+        });
+      }
+      expect(fs.files.size).toBe(24);
+      expect(info.mock.calls.length).toBeLessThanOrEqual(18);
+      info.mockClear();
+      releases.forEach((release) => release());
+      expect(info).toHaveBeenCalledTimes(24);
+      expect(fs.files.size).toBeLessThanOrEqual(16);
+    });
+  });
+
   it('holds an expired image while it is in use and prunes the file after release', async () => {
     const owner = 'fictional-reader';
     let release!: () => void;

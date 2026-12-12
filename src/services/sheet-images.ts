@@ -27,6 +27,8 @@ let lastSweep = -Infinity;
 let filesUntilSweep = 0;
 let bytesUntilSweep = 0;
 let sweepAfterRead = false;
+let capacityBlocked = false;
+let pendingSweep: ReturnType<typeof setTimeout> | undefined;
 let legacyCacheChecked = false;
 
 function removeLegacySheetImages() {
@@ -56,12 +58,15 @@ function expired(modified: number | null | undefined, now: number) {
 }
 
 function sweepCache() {
+  clearTimeout(pendingSweep);
+  pendingSweep = undefined;
   const now = Date.now();
   lastSweep = now;
   try {
     if (!cacheDirectory.exists) {
       filesUntilSweep = cacheMaxFiles;
       bytesUntilSweep = cacheMaxBytes;
+      capacityBlocked = sweepAfterRead = false;
       return;
     }
     const entries = cacheDirectory
@@ -93,7 +98,8 @@ function sweepCache() {
     }
     filesUntilSweep = cacheMaxFiles - count;
     bytesUntilSweep = cacheMaxBytes - bytes;
-    sweepAfterRead = retainedExpired || count > cacheMaxFiles || bytes > cacheMaxBytes;
+    capacityBlocked = count > cacheMaxFiles || bytes > cacheMaxBytes;
+    sweepAfterRead = retainedExpired || capacityBlocked;
     for (const [path, file] of refreshedFiles) {
       if (!inFlight.has(file.uri) && !file.exists) refreshedFiles.delete(path);
     }
@@ -127,7 +133,11 @@ function reserveRead(path: string) {
       readers.delete(path);
       const superseded = supersededFiles.get(path);
       if (superseded) discardSuperseded(superseded);
-      if (sweepAfterRead) sweepCache();
+      // 滚动或卸载时多个缩略图会连续释放，最后一个读者退出时立即清理。
+      if (sweepAfterRead) {
+        if (!readers.size) sweepCache();
+        else pendingSweep ??= setTimeout(sweepCache, 50);
+      }
     }
   };
 }
@@ -138,7 +148,11 @@ function maintainCache(written?: File) {
       filesUntilSweep--;
       bytesUntilSweep -= written.size ?? 0;
     }
-    if (filesUntilSweep < 0 || bytesUntilSweep < 0 || Date.now() - lastSweep >= cacheSweepInterval)
+    const overLimit = filesUntilSweep < 0 || bytesUntilSweep < 0;
+    // 上次扫描已清掉所有可淘汰文件。新增的受保护图片也只能等释放后回收。
+    const waitForRelease =
+      capacityBlocked && readers.size > 0 && (!written || readers.has(written.uri));
+    if ((overLimit && !waitForRelease) || Date.now() - lastSweep >= cacheSweepInterval)
       sweepCache();
   } catch {
     // 文件元数据读取失效不影响本次图片加载。
