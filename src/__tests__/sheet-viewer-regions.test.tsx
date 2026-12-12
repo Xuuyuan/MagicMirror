@@ -207,6 +207,23 @@ it('shows all three regions in order, keeps the signed original unchanged and re
   expect(container.textContent).toContain('区域 2 / 3');
 });
 
+it('长图集连续翻页时不再读取无关页地址', async () => {
+  const readDistant = jest.fn((index: number) => `https://fictional.example/${index}.jpg`);
+  const pages = Array.from({ length: 100 }, (_, index) => {
+    const page = { ...sheets[0] };
+    if (index >= 5) Object.defineProperty(page, 'url', { get: () => readDistant(index) });
+    return page;
+  });
+  await act(async () =>
+    root.render(<SheetViewerModal sheets={pages} kind="答题详情" onDismiss={jest.fn()} />),
+  );
+  expect(readDistant).toHaveBeenCalledTimes(95);
+  readDistant.mockClear();
+  for (let i = 0; i < 3; i++) await act(async () => button('下一作答区域').click());
+  expect(container.textContent).toContain('区域 4 / 100');
+  expect(readDistant).not.toHaveBeenCalled();
+});
+
 it('resets to the first region when another question is selected', async () => {
   await act(async () =>
     root.render(<SheetViewerModal sheets={sheets} kind="答题详情" onDismiss={jest.fn()} />),

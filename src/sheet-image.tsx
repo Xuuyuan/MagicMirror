@@ -331,14 +331,19 @@ export function SheetViewerModal({
   onLongPress?: (sheet: AnswerSheet) => void;
   onImageError?: (message: string) => void;
 }) {
-  const items = sheets ?? (sheet ? [sheet] : []);
-  const key = JSON.stringify([
-    initialIndex,
-    cacheAccountId,
-    subjectName,
-    kind,
-    items.map((item) => [item.url, item.region]),
-  ]);
+  const items = useMemo(() => sheets ?? (sheet ? [sheet] : []), [sheets, sheet]);
+  // 只在图集或打开位置变化时计算标识，翻页不再遍历所有签名地址和裁切区域。
+  const key = useMemo(
+    () =>
+      JSON.stringify([
+        initialIndex,
+        cacheAccountId,
+        subjectName,
+        kind,
+        items.map((item) => [item.url, item.region]),
+      ]),
+    [initialIndex, cacheAccountId, subjectName, kind, items],
+  );
   const [page, setPage] = useState<{ key: string; index: number; direction: -1 | 1 }>();
   const index = page?.key === key ? page.index : initialIndex;
   const current = items[index];
