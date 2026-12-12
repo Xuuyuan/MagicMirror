@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import Animated, {
   FadeIn,
@@ -28,19 +28,20 @@ export function ViewerSurface({ natural, children, onDismiss, onLongPress, onSwi
   const y = useSharedValue(0);
   const start = useSharedValue({ x: 0, y: 0, scale: 1, fx: 0, fy: 0 });
   const multi = useSharedValue(false);
-  useEffect(() => {
-    if (!width || !height || !w || !h) return;
-    scheduleOnUI(() => {
-      'worklet';
-      cancelAnimation(x);
-      cancelAnimation(y);
-      cancelAnimation(scale);
-      const next = boundedScale(scale.value, fit);
-      scale.set(next);
-      x.set(boundedOffset(x.value, dragLimit(width, w, fit * next)));
-      y.set(boundedOffset(y.value, dragLimit(height, h, fit * next)));
-    });
+  const stopAndClamp = useCallback(() => {
+    'worklet';
+    cancelAnimation(x);
+    cancelAnimation(y);
+    cancelAnimation(scale);
+    // Finish the last 1% of a reset so a new swipe can turn the page.
+    const next = scale.value <= 1.01 ? 1 : boundedScale(scale.value, fit);
+    scale.set(next);
+    x.set(boundedOffset(x.value, dragLimit(width, w, fit * next)));
+    y.set(boundedOffset(y.value, dragLimit(height, h, fit * next)));
   }, [w, h, width, height, fit, scale, x, y]);
+  useEffect(() => {
+    if (width && height && w && h) scheduleOnUI(stopAndClamp);
+  }, [w, h, width, height, stopAndClamp]);
   const imageStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: x.value }, { translateY: y.value }, { scale: scale.value * fit }],
   }));
@@ -49,9 +50,7 @@ export function ViewerSurface({ natural, children, onDismiss, onLongPress, onSwi
     .averageTouches(true)
     .onBegin(() => {
       multi.set(false);
-      cancelAnimation(x);
-      cancelAnimation(y);
-      cancelAnimation(scale);
+      stopAndClamp();
       start.set({ x: x.value, y: y.value, scale: scale.value, fx: 0, fy: 0 });
     })
     .onTouchesDown((e) => {
@@ -75,9 +74,7 @@ export function ViewerSurface({ natural, children, onDismiss, onLongPress, onSwi
   const pinch = Gesture.Pinch()
     .onStart((e) => {
       multi.set(true);
-      cancelAnimation(x);
-      cancelAnimation(y);
-      cancelAnimation(scale);
+      stopAndClamp();
       start.set({
         x: x.value,
         y: y.value,
