@@ -497,7 +497,7 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
 
     const session = freshSession();
     await provider.getExamList(session);
-    const first = await provider.getExamResult(session, '111');
+    const first = await provider.getExamResult(freshSession(), '111');
     expect(first.originalTotalScore).toBe(404.5);
     // 打开成绩不再重复请求考试列表，复用列表页已经取到的行。
     expect(listCalls()).toHaveLength(1);
@@ -526,6 +526,41 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
     const again = await provider.getExamResult(session, '111');
     expect(again.originalTotalScore).toBe(404.5);
     expect(listCalls()).toHaveLength(2);
+  });
+
+  it('重新读取会话后复用历史页，刷新首页时清除旧页，令牌变化、过期或登出后重新定位', async () => {
+    const list = '/api/exam/plan/student/all';
+    const firstPage = Array.from({ length: 20 }, (_, i) => ({ examId: i + 1, examName: '月考' }));
+    const { provider, transport } = setup([
+      { match: 'pageNo=1', body: { status: 0, data: { exam: firstPage } } },
+      { match: 'pageNo=2', body: examListBody },
+      { match: '/api/base/data/logout', body: { status: 0 } },
+      ...examReportRoutes(),
+    ]);
+    const pages = () =>
+      transport.mock.calls.flatMap(([input]) =>
+        String(input).includes(list) ? [new URL(String(input)).searchParams.get('pageNo')] : [],
+      );
+    await provider.getExamList(freshSession());
+    await provider.getExamList(freshSession(), { offset: 20 });
+    expect((await provider.getExamResult(freshSession(), '111')).originalTotalScore).toBe(404.5);
+    expect(pages()).toEqual(['1', '2']);
+    await provider.getExamList(freshSession());
+    await provider.getExamResult(freshSession(), '111');
+    expect(pages()).toEqual(['1', '2', '1', '2']);
+    await provider.getExamResult({ ...freshSession(), accessToken: 'different' }, '111');
+    expect(pages()).toHaveLength(6);
+    await provider.logout(freshSession());
+    await provider.getExamResult(freshSession(), '111');
+    expect(pages()).toHaveLength(8);
+    const later = Date.now() + 61_000;
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(later);
+    try {
+      await provider.getExamResult(freshSession(), '111');
+      expect(pages()).toHaveLength(10);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('未打开考试列表时直接查看成绩：列表只取一次，后续成绩复用', async () => {
@@ -1353,6 +1388,45 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
     await expect(
       mismatch.provider.getAnswerSheets!(freshSession(), '111', '2:5'),
     ).rejects.toMatchObject({ code: 'RESTRICTED' });
+  });
+
+  it.each([
+    ['持续生成', 200, 12, 'NETWORK'],
+    ['服务不可用', 503, 2, 'NETWORK'],
+    ['登录失效', 401, 1, 'SESSION_EXPIRED'],
+  ] as const)('答题卡轮询%s时不自动重建任务', async (_, status, attempts, code) => {
+    const start = '/api/exam/answerCard/view/student/async';
+    const poll = '/api/common/my/async';
+    const { provider, transport } = setup([
+      { match: '/weChat/courseInfo', body: courseInfoBody },
+      { match: start, body: { status: 0, data: { uuid: 'task-1' } } },
+      { match: poll, status, body: { status: 0, data: { status: 10 } } },
+    ]);
+    await expect(provider.getAnswerSheets!(freshSession(), '111', '2:5')).rejects.toMatchObject({
+      code,
+      retryable: false,
+    });
+    const calls = transport.mock.calls.map(([input]) => new URL(String(input)));
+    expect(calls.filter((url) => url.pathname === start)).toHaveLength(1);
+    expect(calls.filter((url) => url.pathname === poll)).toHaveLength(attempts);
+  });
+
+  it('轮询瞬时失败只重试同一任务，并允许用户主动再取', async () => {
+    let tasks = 0;
+    const ids: (string | null)[] = [];
+    const transport = async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/courseInfo')) return response(courseInfoBody);
+      if (url.pathname.endsWith('/student/async'))
+        return response({ status: 0, data: { uuid: `task-${++tasks}` } });
+      ids.push(url.searchParams.get('uuid'));
+      if (ids.length === 1) return response(null, { status: 503 });
+      return response({ status: 0, data: { status: 40, data: null } });
+    };
+    const provider = createXiaolixuebanProvider({ transport, pollIntervalMs: 0 });
+    await provider.getAnswerSheets!(freshSession(), '111', '2:5');
+    await provider.getAnswerSheets!(freshSession(), '111', '2:5');
+    expect(ids).toEqual(['task-1', 'task-1', 'task-2']);
   });
 
   it('注销撤销本地会话并调用官方注销接口', async () => {

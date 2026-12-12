@@ -154,6 +154,24 @@ export function examResultQueryOptions(
   });
 }
 
+// 总成绩查询已按自己的策略完成重试。把失败传给依赖方时保留错误类型，
+// 但不让科目和统计各自重新启动整条成绩请求，也不修改共享的原始错误。
+async function requiredExamResult(
+  client: QueryClient,
+  accountId: string,
+  revision: string | undefined,
+  examId: string,
+  reportId?: string,
+) {
+  try {
+    return await client.fetchQuery(examResultQueryOptions(accountId, revision, examId, reportId));
+  } catch (error) {
+    if (error instanceof ProviderError && error.retryable)
+      throw new ProviderError(error.code, error.message);
+    throw error;
+  }
+}
+
 export function subjectQueryOptions(
   queryClient: QueryClient,
   accountId: string,
@@ -168,9 +186,7 @@ export function subjectQueryOptions(
     enabled: !!revision,
     queryFn: async ({ signal }): Promise<SubjectDetail> => {
       // The result query owns its signal so one consumer cannot cancel a shared request.
-      const result = await queryClient.fetchQuery(
-        examResultQueryOptions(accountId, revision, examId, reportId),
-      );
+      const result = await requiredExamResult(queryClient, accountId, revision, examId, reportId);
       throwIfAborted(signal);
       return withAccount(
         accountId,
@@ -238,9 +254,7 @@ function subjectResourceQueryOptions<T>(
     queryFn: async ({ signal }): Promise<T> => {
       // 统计和科目详情共享总成绩请求，在进入账号会话前等待，避免嵌套加锁。
       const sharedResult = requireResult
-        ? await queryClient.fetchQuery(
-            examResultQueryOptions(accountId, revision, examId, reportId),
-          )
+        ? await requiredExamResult(queryClient, accountId, revision, examId, reportId)
         : undefined;
       throwIfAborted(signal);
       return withAccount(

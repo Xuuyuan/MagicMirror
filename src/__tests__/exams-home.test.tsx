@@ -3,6 +3,8 @@ import { act, type ReactNode } from 'react';
 import { cleanupQueryPage, deferred, settle } from './query-test-utils';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import ExamsHome from '../../app/(tabs)/index';
+import { refreshChangedExamList } from '../services/exam-list';
+import { ProviderError } from '../domain/models';
 import type { ExamSummary, LocalAccount, StudentProfile } from '../domain/models';
 
 type Root = { render: (node: ReactNode) => void; unmount: () => void };
@@ -23,6 +25,9 @@ const exam = { id: 'same-exam-id', name: '虚构考试', hasResult: false };
 let mockActive = firstAccount;
 const mockLoadExam = jest.fn();
 const mockExamList = jest.fn();
+const mockExtras = jest.fn();
+const mockReadProfiles = jest.fn();
+let mockSupportsExtras = false;
 const mockUnclaimed = jest.fn();
 let mockSupportsClaims = false;
 let mockShowExamStudentName = true;
@@ -35,6 +40,7 @@ jest.mock('../providers/registry', () => ({
   providerRegistry: {
     get: () => ({
       metadata: { name: '虚构平台' },
+      getExamExtras: mockSupportsExtras ? mockExtras : undefined,
       ...(mockSupportsClaims ? { getUnclaimedExams: () => [] } : {}),
       ...(mockProfiles ? { getProfiles: () => mockProfiles, selectProfile: () => undefined } : {}),
     }),
@@ -49,8 +55,9 @@ jest.mock('../services/accounts', () => ({
   ) =>
     operation(
       {
-        getExamList: (_session: unknown, page: { offset: number }) =>
-          mockExamList(accountId, page.offset, signal),
+        getExamList: (_session: unknown, page: { offset: number }, options: unknown) =>
+          mockExamList(accountId, page.offset, signal, options),
+        getExamExtras: mockSupportsExtras ? mockExtras : undefined,
         loadExam: (_session: unknown, examId: string) =>
           mockLoadExam(accountId, expectedRevision, examId),
       },
@@ -68,8 +75,7 @@ jest.mock('../services/queries', () => ({
   profilesQueryOptions: () => ({
     queryKey: ['profiles'],
     enabled: false,
-    initialData: mockProfiles,
-    queryFn: async () => mockProfiles ?? [],
+    queryFn: mockReadProfiles,
   }),
   unclaimedExamsQueryOptions: () => ({ queryKey: ['unclaimed'], queryFn: () => mockUnclaimed() }),
 }));
@@ -157,6 +163,7 @@ jest.mock('../ui', () => {
     Card: Box,
     Screen: Box,
     Header: ({ trailing }: { trailing?: ReactNode }) => <div>{trailing}</div>,
+    ErrorCard: ({ error }: { error: Error }) => <div>{error.message}</div>,
     LoadingState: () => null,
     showToast: jest.fn(),
   };
@@ -186,15 +193,27 @@ jest.mock('react-native', () => ({
     data,
     renderItem,
     onRefresh,
+    onViewableItemsChanged,
+    ListHeaderComponent,
     ListFooterComponent,
   }: {
     data: ExamSummary[];
     renderItem: (props: { item: ExamSummary }) => ReactNode;
     onRefresh: () => void;
+    onViewableItemsChanged: (info: { viewableItems: { item: ExamSummary }[] }) => void;
+    ListHeaderComponent: ReactNode;
     ListFooterComponent: ReactNode;
   }) => (
     <div>
       <button onClick={onRefresh}>模拟下拉刷新</button>
+      <button
+        onClick={() =>
+          onViewableItemsChanged({ viewableItems: data.slice(-1).map((item) => ({ item })) })
+        }
+      >
+        模拟滚到末页
+      </button>
+      {ListHeaderComponent}
       {data.map((item) => (
         <div key={item.id}>{renderItem({ item })}</div>
       ))}
@@ -228,6 +247,9 @@ let container: HTMLDivElement;
 beforeEach(() => {
   mockActive = firstAccount;
   mockSupportsClaims = false;
+  mockSupportsExtras = false;
+  mockExtras.mockReset();
+  mockReadProfiles.mockReset().mockImplementation(async () => mockProfiles ?? []);
   mockShowExamStudentName = true;
   mockProfiles = undefined;
   mockLoadExam.mockReset().mockResolvedValue(undefined);
@@ -264,12 +286,15 @@ async function click(label: string) {
 }
 
 it('快捷切换的学生区固定在账号滚动区之外', async () => {
+  mockShowExamStudentName = false;
   mockProfiles = [
     { id: 'fictional-a', displayName: '虚构学生甲' },
     { id: 'fictional-b', displayName: '虚构学生乙' },
   ];
   await render();
+  expect(mockReadProfiles).not.toHaveBeenCalled();
   await click('切换账号或学生');
+  expect(mockReadProfiles).toHaveBeenCalledTimes(1);
   const list = container.querySelector('[data-testid="account-list"]')!;
   const footer = container.querySelector('[data-testid="switcher-footer"]')!;
   expect(list.textContent).toContain('First');
@@ -277,6 +302,86 @@ it('快捷切换的学生区固定在账号滚动区之外', async () => {
   expect(footer.textContent).toContain('当前账号绑定学生');
   expect(footer.textContent).toContain('管理全部账号');
   expect(footer.querySelector('[data-testid="student-list"]')?.textContent).toContain('虚构学生乙');
+});
+
+it('先展示考试，仅补开放考试的属性，切换账号取消旧请求并显示新账号认证错误', async () => {
+  mockSupportsExtras = true;
+  const pending = deferred<{ isUnion: boolean }>();
+  mockExamList.mockResolvedValue([
+    { ...exam, hasResult: true },
+    { ...exam, id: 'closed' },
+  ]);
+  mockExtras
+    .mockReturnValueOnce(pending.promise)
+    .mockRejectedValueOnce(new ProviderError('SESSION_EXPIRED', '登录已失效'));
+  await render();
+  expect(button(`查看${exam.name}`)).toBeDefined();
+  expect(mockExamList.mock.calls[0][3]).toMatchObject({ deferExtras: true });
+  expect(mockExtras).toHaveBeenCalledTimes(1);
+  expect(mockExtras.mock.calls[0][1]).toBe(exam.id);
+  const { signal } = mockExtras.mock.calls[0][2];
+  mockActive = secondAccount;
+  await render();
+  await settle(() => pending.resolve({ isUnion: true }));
+  expect(signal.aborted).toBe(true);
+  expect(container.textContent).not.toContain('联考');
+  expect(container.textContent).toContain('登录已失效');
+  expect(button(`查看${exam.name}`)).toBeDefined();
+});
+
+it('首次没有徽标时，下拉刷新同一批考试可重新补取', async () => {
+  mockSupportsExtras = true;
+  mockExamList.mockResolvedValue([{ ...exam, hasResult: true }]);
+  mockExtras.mockResolvedValueOnce({}).mockResolvedValueOnce({ isUnion: true });
+  await render();
+  expect(button(`查看${exam.name}`).textContent).not.toContain('联考');
+  await click('模拟下拉刷新');
+  await settle();
+  expect(mockExtras).toHaveBeenCalledTimes(2);
+  expect(button(`查看${exam.name}`).textContent).toContain('联考');
+});
+
+it('加载历史考试只重新读取目标页，补充徽标后保留其他分页', async () => {
+  mockSupportsExtras = true;
+  mockExtras.mockResolvedValue({ isUnion: false });
+  const older = { ...exam, id: 'older', name: '历史考试' };
+  await render();
+  mockExamList.mockResolvedValueOnce([older]);
+  await click('加载更多');
+  await click('模拟滚到末页');
+  mockExamList.mockResolvedValueOnce([
+    { ...exam, id: 'oldest', name: '最早考试', hasResult: true },
+  ]);
+  await click('加载更多');
+  mockExamList.mockResolvedValueOnce([{ ...older, hasResult: true }]);
+  await click('加载历史考试');
+  await settle();
+  expect(mockExamList.mock.calls.map(([, offset]) => offset)).toEqual([0, 1, 2, 1]);
+  expect(button('查看历史考试').textContent).toContain('校考');
+  expect(button('查看最早考试')).toBeDefined();
+  expect(mockExtras).toHaveBeenCalledTimes(1);
+  await click('模拟滚到末页');
+  await settle();
+  expect(button('查看最早考试').textContent).toContain('校考');
+  expect(mockExtras).toHaveBeenCalledTimes(2);
+});
+
+it('载入时考试位置变化则回到首页，认领刷新失败保留所有旧页', async () => {
+  const older = { ...exam, id: 'older', name: '历史考试' };
+  await render();
+  mockExamList.mockResolvedValueOnce([older]);
+  await click('加载更多');
+  mockExamList.mockRejectedValueOnce(new Error('offline'));
+  await act(async () => refreshChangedExamList(client, firstAccount.id, firstAccount.revision));
+  await settle();
+  expect(button('加载历史考试')).toBeDefined();
+  expect(container.textContent).toContain('offline');
+  mockExamList.mockResolvedValueOnce([exam]).mockResolvedValueOnce([{ ...older, hasResult: true }]);
+  await click('加载历史考试');
+  await settle();
+  expect(mockExamList.mock.calls.map(([, offset]) => offset)).toEqual([0, 1, 0, 1, 0]);
+  expect(button('查看历史考试')).toBeDefined();
+  expect(container.textContent).not.toContain('offline');
 });
 
 it('按偏好在考试页右上角显示或隐藏学生名，保留账号备注', async () => {

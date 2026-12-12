@@ -21,6 +21,7 @@ import { examResultQueryOptions } from '@/src/services/queries';
 import { formatRankText, formatRanking } from '@/src/services/ranking';
 import { useAppStore } from '@/src/state/app';
 import { radius, scoreRateColors, spacing, tabularNumStyle } from '@/src/theme';
+import { DetailHeader } from '@/src/detail-header';
 import { Badge, Body, Card, ErrorCard, Header, LoadingState, Screen } from '@/src/ui';
 
 function RankingGrid({
@@ -525,7 +526,11 @@ export default function Result() {
 
   return (
     <Screen>
-      <Header title={displayName} back fitTitle />
+      <DetailHeader
+        title={displayName}
+        label="考试ID"
+        value={result.displayExamId ?? result.examId}
+      />
       <Body>
         {query.error && (
           <StatusBanner

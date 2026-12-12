@@ -55,6 +55,7 @@ export function Header({
   leading,
   trailing,
   onTitlePress,
+  onTitleLongPress,
   fitTitle = false,
 }: {
   title: string;
@@ -63,6 +64,7 @@ export function Header({
   leading?: React.ReactNode;
   trailing?: React.ReactNode;
   onTitlePress?: () => void;
+  onTitleLongPress?: () => void;
   fitTitle?: boolean;
 }) {
   const theme = useTheme();
@@ -70,6 +72,7 @@ export function Header({
     <View style={{ justifyContent: 'center' }}>
       <Text
         variant="titleLarge"
+        onLongPress={onTitleLongPress}
         accessibilityRole="header"
         numberOfLines={1}
         adjustsFontSizeToFit
@@ -95,6 +98,7 @@ export function Header({
   ) : fitTitle ? (
     <Text
       variant="titleLarge"
+      onLongPress={onTitleLongPress}
       accessibilityRole="header"
       numberOfLines={2}
       adjustsFontSizeToFit
@@ -104,7 +108,7 @@ export function Header({
       {title}
     </Text>
   ) : (
-    <Text variant="titleLarge" style={{ fontWeight: '700' }}>
+    <Text variant="titleLarge" onLongPress={onTitleLongPress} style={{ fontWeight: '700' }}>
       {title}
     </Text>
   );

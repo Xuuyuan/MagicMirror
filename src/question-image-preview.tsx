@@ -62,7 +62,6 @@ export function QuestionImagePreview({
     ],
     enabled: !!selection && !!revision,
     staleTime: 0,
-    retry: 1,
     queryFn: async ({ signal }): Promise<AnswerSheet[]> => {
       if (!selection) throw new ProviderError('NOT_FOUND', '请选择题目');
       const { question, kind } = selection;

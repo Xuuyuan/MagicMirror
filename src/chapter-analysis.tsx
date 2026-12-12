@@ -1,11 +1,12 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { IconButton, Text, useTheme } from 'react-native-paper';
 import type { SubjectAnalysisItem } from './domain/models';
 import { bentoTokens, tabularNumStyle } from './theme';
 import { Badge, Card } from './ui';
+import { ProgressiveRows } from './progressive-rows';
 
-function ChapterRow({ item }: { item: SubjectAnalysisItem }) {
+const ChapterRow = memo(function ChapterRow({ item }: { item: SubjectAnalysisItem }) {
   const theme = useTheme();
   const tokens = bentoTokens(theme);
   const data = item.scoreBreakdown;
@@ -92,7 +93,7 @@ function ChapterRow({ item }: { item: SubjectAnalysisItem }) {
       )}
     </View>
   );
-}
+});
 
 export function ChapterAnalysis({ items }: { items?: SubjectAnalysisItem[] }) {
   const [expanded, setExpanded] = useState(false);
@@ -112,8 +113,12 @@ export function ChapterAnalysis({ items }: { items?: SubjectAnalysisItem[] }) {
           onPress={() => setExpanded((value) => !value)}
         />
       </View>
-      {expanded &&
-        items.map((item, index) => <ChapterRow key={`${item.label}-${index}`} item={item} />)}
+      {expanded && (
+        <ProgressiveRows
+          items={items}
+          renderItem={(item, index) => <ChapterRow key={`${item.label}-${index}`} item={item} />}
+        />
+      )}
     </Card>
   );
 }

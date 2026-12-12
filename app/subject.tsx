@@ -41,6 +41,7 @@ import {
   sheetImageFailureMessage,
 } from '@/src/services/sheet-messages';
 import { radius, spacing, tabularNumStyle } from '@/src/theme';
+import { DetailHeader } from '@/src/detail-header';
 import { Body, Card, ErrorCard, Header, LoadingState, Screen, useDoubleTap } from '@/src/ui';
 
 type SubjectTab = 'overview' | 'questions' | 'sheets';
@@ -768,7 +769,18 @@ export default function Subject() {
   );
   return (
     <Screen>
-      <Header title={detail.subject} subtitle={examName} back />
+      <DetailHeader
+        title={detail.subject}
+        subtitle={examName}
+        label="科目ID"
+        value={
+          detail.displaySubjectId ??
+          [detail.subjectId, subjectId].find(
+            (id) => id?.trim() && id !== detail.subject && id !== subject,
+          )
+        }
+        unavailable={`当前Provider【${provider?.metadata?.name ?? account?.providerId}】不支持获取科目ID。`}
+      />
       {activeTab === 'sheets' ? (
         <EmbeddedSheetGallery
           key={JSON.stringify([accountId, revision, examId, subjectId, reportId, sheetKind])}

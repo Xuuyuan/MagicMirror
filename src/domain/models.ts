@@ -31,6 +31,8 @@ export interface ExamSummary {
   hasResult?: boolean;
   availability?: 'unavailable';
 }
+/** 仅在平台明确提供分页状态时附加，未知时仍按返回的考试推断。 */
+export type ExamPage = ExamSummary[] & { hasNextPage?: boolean };
 export interface ExamReport {
   id: string;
   name: string;
@@ -94,6 +96,8 @@ export interface ExamResult {
   gradePercentile?: string;
   defeatRates?: DefeatRate[];
   examId: string;
+  /** 当 examId 是内部查询键时，由 Provider 提供可展示的原始考试 ID。 */
+  displayExamId?: string;
   examName: string;
   /** True when the Provider only supplied a generic display name. */ examNameIsFallback?: boolean;
   subjects: SubjectScore[];
@@ -225,6 +229,8 @@ export interface QuestionScoreSummary {
 }
 export interface SubjectDetail {
   subjectId: string;
+  /** 当 subjectId 是组合查询键时使用平台原始科目 ID。 */
+  displaySubjectId?: string;
   subject: string;
   score?: number;
   /** 科目原始卷面分；平台明确提供或可由完整逐题得分合计时设置。 */

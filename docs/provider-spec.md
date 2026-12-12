@@ -6,6 +6,10 @@ Provider 元数据可通过 `remark` 提供平台别名或说明，仅在平台�
 
 可选 `getAcademicYears` 返回官方学年列表（默认学年排首位），`getExamList` 的 `page.academicYear` 指定学年。所选学年按本地账号保存，考试列表查询键包含学年，切换时取消旧列表请求。详情标识必须携带足以在重启后恢复查询的上下文，不能依赖进程内列表缓存。智学网实现与验收边界见 [zhixue-provider.md](zhixue-provider.md)。
 
+`getExamList` 返回的 `ExamPage` 仍是考试数组。官方明确表示已到末页时，Provider 可在数组上设置 `hasNextPage: false`，首页随即停止翻页。没有可靠标记的平台沿用空页和重复考试判断。
+
+如果补取列表徽标需要额外请求，Provider 可实现 `getExamExtras`。首页传入 `deferExtras: true` 时先返回基础列表，再按需补取已开放考试的 `isUnion`。标记缺失时不猜测，认证失效和取消仍走统一处理。其他调用方省略该选项时保留原有行为。
+
 每个 Provider 实现 `ScoreProvider`：`authenticate`、`getProfile`、`getExamList`、`getExamResult`、`logout`、`metadata` 和 `capabilities`。返回统一的 `StudentProfile`、`ExamSummary`、`ExamResult` 和 `AuthSession`。外部响应必须先使用 Zod 或等价校验；缺失字段保持可选，不伪造。错误使用 `ProviderError`。好分数的 `getExamList` 支持可选的 `offset` 分页参数；列表不提供可靠科目数时必须保持 `subjectCount` 未定义。未完成官方 UI 对照的排名、发布状态和统计字段不得在 capability 或界面中宣称为稳定能力。
 
 Base64、UTF-8 字节编解码与 RSA（EME-PKCS1-v1_5）公钥加密等跨平台共用的原语统一在 `src/providers/codec.ts`（Hermes 没有 Node Buffer / btoa，勿引入 Node 专属 API）。新增 Provider 需要编码、加密或保守解析分数字符串时直接复用该模块，不要再复制实现。

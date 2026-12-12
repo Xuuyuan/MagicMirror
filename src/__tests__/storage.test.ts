@@ -1,6 +1,6 @@
 import * as SecureStore from 'expo-secure-store';
 import { accountStorage } from '@/src/storage/accounts';
-import { sessionStorage } from '@/src/storage/session';
+import { legacyMigrationKey, sessionStorage } from '@/src/storage/session';
 import type { LocalAccount } from '@/src/domain/models';
 
 jest.mock('expo-crypto', () => ({ randomUUID: jest.fn(() => 'fictional-uuid') }));
@@ -22,7 +22,7 @@ it('treats malformed account index and records as empty data', async () => {
   expect(await accountStorage.list()).toEqual([]);
 });
 
-it('only looks for legacy sessions when there is nothing to migrate', async () => {
+it('迁移成功后只读取标记，新增平台时重新扫描旧会话', async () => {
   const getItem = jest.mocked(SecureStore.getItemAsync);
   await accountStorage.save({
     id: 'stored-account',
@@ -36,9 +36,15 @@ it('only looks for legacy sessions when there is nothing to migrate', async () =
   await accountStorage.migrate(['fictional-one', 'fictional-two']);
 
   expect(getItem.mock.calls).toEqual([
+    [legacyMigrationKey],
     ['magicmirror.session.fictional-one'],
     ['magicmirror.session.fictional-two'],
   ]);
+  getItem.mockClear();
+  await accountStorage.migrate(['fictional-two', 'fictional-one']);
+  expect(getItem.mock.calls).toEqual([[legacyMigrationKey]]);
+  await accountStorage.migrate(['fictional-one', 'fictional-two', 'fictional-three']);
+  expect(getItem).toHaveBeenCalledWith('magicmirror.session.fictional-three');
 });
 
 it('retries legacy cleanup without duplicating the account already migrated', async () => {
@@ -47,12 +53,16 @@ it('retries legacy cleanup without duplicating the account already migrated', as
   jest.mocked(SecureStore.deleteItemAsync).mockRejectedValueOnce(new Error('fictional failure'));
 
   await expect(accountStorage.migrate([legacy.providerId])).rejects.toThrow('fictional failure');
+  expect(await SecureStore.getItemAsync(legacyMigrationKey)).toBeNull();
   expect(await sessionStorage.load(legacy.providerId)).toEqual(legacy);
   expect(
     (await accountStorage.list()).filter((account) => account.providerId === legacy.providerId),
   ).toHaveLength(1);
 
   await expect(accountStorage.migrate([legacy.providerId])).resolves.toBeUndefined();
+  expect(await SecureStore.getItemAsync(legacyMigrationKey)).toBe(
+    JSON.stringify([legacy.providerId]),
+  );
   expect(await sessionStorage.load(legacy.providerId)).toBeNull();
   expect(
     (await accountStorage.list()).filter((account) => account.providerId === legacy.providerId),

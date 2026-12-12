@@ -349,7 +349,20 @@ export function SheetViewerModal({
   const current = items[index];
   const direction = page?.key === key ? page.direction : initialIndex === items.length - 1 ? -1 : 1;
   const adjacent = items[index + direction];
+  const pendingLocal = useRef<{
+    sheet: AnswerSheet;
+    accountId: string;
+    controller: AbortController;
+  }>(undefined);
+  useEffect(() => () => pendingLocal.current?.controller.abort(), []);
   useEffect(() => {
+    // 预取页成为当前页时保留订阅，让图片组件算完缓存键后接入同一个下载。
+    // 离开该页时再释放；反向翻页、切换账号或图源则立即取消。
+    const previous = pendingLocal.current;
+    pendingLocal.current = undefined;
+    const releasePrevious = () => previous?.controller.abort();
+    if (previous && (previous.sheet !== current || previous.accountId !== cacheAccountId))
+      releasePrevious();
     if (
       !current ||
       !adjacent ||
@@ -357,8 +370,7 @@ export function SheetViewerModal({
       !cacheAccountId ||
       !httpImageUrl(adjacent.url)
     )
-      return;
-    const controller = new AbortController();
+      return releasePrevious;
     let requestId: number | undefined;
     const timer = setTimeout(() => {
       if (!adjacent.headers && !adjacent.downloadWithoutCredentials) {
@@ -375,6 +387,8 @@ export function SheetViewerModal({
           });
         return;
       }
+      const controller = new AbortController();
+      pendingLocal.current = { sheet: adjacent, accountId: cacheAccountId, controller };
       void fetchSheetImage(
         adjacent.url,
         adjacent.downloadWithoutCredentials ? undefined : adjacent.headers,
@@ -389,7 +403,7 @@ export function SheetViewerModal({
     }, 400);
     return () => {
       clearTimeout(timer);
-      controller.abort();
+      releasePrevious();
       if (requestId !== undefined) Image.abortPrefetch?.(requestId);
     };
   }, [current, adjacent, cacheAccountId]);

@@ -134,6 +134,38 @@ it('只预取相邻一张受保护图片，关闭时取消并沿用账号缓存'
   expect(request?.signal?.aborted).toBe(true);
 });
 
+it('预取页变为当前页时保留进行中的独立下载，离开该页时释放', async () => {
+  jest.useFakeTimers();
+  const pages = [1, 2].map((n) => ({
+    ...sheets[0],
+    region: undefined,
+    url: 'https://fictional.example/' + n + '.jpg',
+    downloadWithoutCredentials: true,
+  }));
+  const fetch = jest.mocked(fetchSheetImage);
+  fetch.mockClear();
+  await act(async () =>
+    root.render(
+      <SheetViewerModal
+        sheets={pages}
+        kind="答题详情"
+        cacheAccountId="owner"
+        onDismiss={jest.fn()}
+      />,
+    ),
+  );
+  fetch.mockImplementationOnce(() => new Promise<string>(() => {}));
+  await act(async () => {
+    jest.advanceTimersByTime(410);
+  });
+  const prefetch = fetch.mock.calls[1][4]?.signal;
+  await act(async () => button('下一作答区域').click());
+  expect(fetch.mock.calls[2][0]).toBe(pages[1].url);
+  expect(prefetch?.aborted).toBe(false);
+  await act(async () => button('上一作答区域').click());
+  expect(prefetch?.aborted).toBe(true);
+});
+
 it('快速反向翻页只预取前一张，关闭时取消 Android 请求', async () => {
   jest.useFakeTimers();
   const pages = [0, 1, 2, 3].map((n) => ({

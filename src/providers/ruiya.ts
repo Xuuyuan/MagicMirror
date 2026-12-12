@@ -13,6 +13,7 @@ import {
 } from '../domain/models';
 import { requestWithTimeout, throwIfAborted, type FetchTransport } from '../services/http';
 import { clearPlatformCookies } from '../services/platform-cookies';
+import { createSharedRead } from '../services/shared-read';
 import { embeddedImageData, httpImageUrl, scopedImageHeaders } from '../domain/image-uri';
 import type { ProviderRequestOptions, ScoreProvider } from './types';
 import { bytesToBase64, rsaEncryptPkcs1, utf8ToBytes } from './codec';
@@ -775,6 +776,77 @@ export function createRuiyaProvider(
       (allowed) => target.hostname === allowed || target.hostname.endsWith(`.${allowed}`),
     );
   const revoked = new WeakSet<AuthSession>();
+  const reportLists = createSharedRead<string>();
+  type Title = { name: string; expiresAt: number };
+  const titleCaches = new Map<string, Map<string, Title>>();
+
+  function listScope(session: AuthSession) {
+    return JSON.stringify([
+      session.providerId,
+      session.accountId,
+      session.accessToken,
+      session.providerContext?.host ?? host,
+      session.providerContext?.cookie,
+    ]);
+  }
+
+  function readReportList(session: AuthSession, signal?: AbortSignal) {
+    if (revoked.has(session))
+      throw new ProviderError('SESSION_EXPIRED', `${platformLabel}登录已失效，请重新登录`);
+    return reportLists.run(listScope(session), signal, async (sharedSignal) =>
+      (await request(session, '/report/test/', { signal: sharedSignal })).text(),
+    );
+  }
+
+  async function fillReportTitles(
+    session: AuthSession,
+    links: ExamSummary[],
+    signal?: AbortSignal,
+  ) {
+    const scope = listScope(session);
+    const titles = titleCaches.get(scope) ?? new Map<string, Title>();
+    titleCaches.delete(scope);
+    if (titleCaches.size >= 8) titleCaches.delete(titleCaches.keys().next().value!);
+    titleCaches.set(scope, titles);
+    // 每次仍读取官方列表来确认开放状态。只短存缺失标题的补查结果，不缓存报告正文。
+    const pending = links.filter((item) => {
+      if (!item.hasResult || !needsReportName(item.name, item.id)) return false;
+      const cached = titles.get(item.id);
+      if (!cached || cached.expiresAt <= Date.now()) return true;
+      item.name = cached.name;
+      return false;
+    });
+    let next = 0;
+    let expired: ProviderError | undefined;
+    async function worker() {
+      while (!expired && !signal?.aborted && next < pending.length) {
+        const item = pending[next++];
+        try {
+          const response = await request(
+            session,
+            `/report/singleGroup/${encodeURIComponent(item.id)}`,
+            { signal },
+          );
+          const name = reportTitle(await response.text());
+          if (signal?.aborted || !name || needsReportName(name, item.id)) continue;
+          item.name = name;
+          titles.delete(item.id);
+          if (titles.size >= 128) titles.delete(titles.keys().next().value!);
+          titles.set(item.id, { name, expiresAt: Date.now() + 60_000 });
+        } catch (error) {
+          // 标题不可用时保留原文；会话失效时停止派发并等已发出的请求退出。
+          if (error instanceof ProviderError && error.code === 'SESSION_EXPIRED') expired = error;
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(4, pending.length) }, worker));
+    throwIfAborted(signal);
+    if (expired) {
+      titles.clear();
+      throw expired;
+    }
+  }
+
   // 来源只与当前总览对象弱关联。
   const paperMaximumSources = new WeakMap<SubjectScore, { scope: string; paperId: string }>();
   async function request(
@@ -955,9 +1027,7 @@ export function createRuiyaProvider(
       };
     },
     async getProfile(session, options?: ProviderRequestOptions): Promise<StudentProfile> {
-      const html = await (
-        await request(session, '/report/test/', { signal: options?.signal })
-      ).text();
+      const html = await readReportList(session, options?.signal);
       const name = /欢迎您，\s*([^<\s]+)\s*同学/.exec(htmlText(html))?.[1];
       if (!name) throw new ProviderError('UNKNOWN', `${platformLabel}学生信息结构不符合预期`);
       return { id: session.accountId, displayName: name };
@@ -968,37 +1038,10 @@ export function createRuiyaProvider(
       options?: ProviderRequestOptions,
     ): Promise<ExamSummary[]> {
       if (page.offset && page.offset > 0) return [];
-      const html = await (
-        await request(session, '/report/test/', { signal: options?.signal })
-      ).text();
+      const html = await readReportList(session, options?.signal);
       throwIfAborted(options?.signal);
       const links = reportLinks(html);
-      const pending = links.flatMap((item, index) =>
-        item.hasResult && needsReportName(item.name, item.id) ? [index] : [],
-      );
-      const titleConcurrency = 4;
-      for (let start = 0; start < pending.length; start += titleConcurrency) {
-        const outcomes = await Promise.allSettled(
-          pending.slice(start, start + titleConcurrency).map(async (index) => {
-            const item = links[index];
-            try {
-              const detail = await (
-                await request(session, `/report/singleGroup/${encodeURIComponent(item.id)}`, {
-                  signal: options?.signal,
-                })
-              ).text();
-              const title = reportTitle(detail);
-              if (title && !needsReportName(title, item.id))
-                links[index] = { ...item, name: title };
-            } catch (error) {
-              if (error instanceof ProviderError && error.code === 'SESSION_EXPIRED') throw error;
-            }
-          }),
-        );
-        throwIfAborted(options?.signal);
-        const failure = outcomes.find((outcome) => outcome.status === 'rejected');
-        if (failure) throw failure.reason;
-      }
+      await fillReportTitles(session, links, options?.signal);
       return links;
     },
     async getExamResult(
@@ -1673,6 +1716,8 @@ export function createRuiyaProvider(
     },
     async logout(session) {
       revoked.add(session);
+      reportLists.cancel(listScope(session));
+      titleCaches.delete(listScope(session));
       if (platformCookieJar) await clearPlatformCookies();
     },
   };

@@ -1,4 +1,4 @@
-import type { ExamSummary } from '@/src/domain/models';
+import type { ExamPage, ExamSummary } from '@/src/domain/models';
 
 export function mergeExamPages(pages: ExamSummary[][]): ExamSummary[] {
   const examsById = new Map<string, ExamSummary>();
@@ -9,11 +9,11 @@ export function mergeExamPages(pages: ExamSummary[][]): ExamSummary[] {
 }
 
 export function nextExamPageOffset(
-  lastPage: ExamSummary[],
+  lastPage: ExamPage,
   pages: ExamSummary[][],
   lastOffset: number,
 ): number | undefined {
-  if (!lastPage.length) return undefined;
+  if (!lastPage.length || lastPage.hasNextPage === false) return undefined;
   const unreadIds = new Set(lastPage.map((exam) => exam.id));
   for (let pageIndex = pages.length - 2; pageIndex >= 0; pageIndex -= 1) {
     for (const exam of pages[pageIndex]) {

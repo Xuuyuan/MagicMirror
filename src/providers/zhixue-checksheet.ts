@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { AnswerSheet, QuestionScore } from '../domain/models';
+import type { AnswerSheet, QuestionScore, SubjectScore } from '../domain/models';
 import { ProviderError } from '../domain/models';
 import { numericScore, parseValidated } from './codec';
 import { zhixueRegions } from './zhixue-regions';
@@ -127,40 +127,41 @@ function questionKinds(location: unknown): Map<number, QuestionScore['kind']> {
   return kinds;
 }
 
-function answerRegions(
-  data: z.infer<typeof responseSchema>,
-  sheetData: z.infer<typeof sheetDataSchema>,
-): ReturnType<typeof zhixueRegions> {
-  try {
-    return zhixueRegions(
-      sheetData.answerSheetLocationDTO,
-      sheetData.userAnswerRecordDTO.answerRecordDetails.length,
-      zhixueSheets(data, '', '').length,
-    );
-  } catch {
-    // Optional image/geometry metadata must not break existing question scores.
-    return new Map();
-  }
-}
-
-/** The official checksheet uses JSON strings for images, records and cut blocks. */
-export function zhixueQuestions(raw: unknown): {
+/** 只解析一次答题记录、整页地址与作答区域。原始记录和区域索引仅供本次解析使用。 */
+function parseSheet(
+  raw: unknown,
+  subjectId: string,
+  subject: string,
+): {
   questions: QuestionScore[];
   questionNotice?: string;
+  images: AnswerSheet[];
+  records?: z.infer<typeof topicSchema>[];
+  regions?: ReturnType<typeof zhixueRegions>;
 } {
   const data = parse(responseSchema, raw, '响应');
+  let images: AnswerSheet[] = [];
+  try {
+    images = zhixueSheets(data, subjectId, subject);
+  } catch (error) {
+    // 图片元数据不可用时保留逐题成绩，图片错误由独立整页查询处理。
+    if (!(error instanceof ProviderError)) throw error;
+  }
   if (data.showSingleTopicScore !== true || data.examType === 'homework_no_scoring') {
     return {
+      images,
       questions: [],
       questionNotice: '智学网未开放本场考试的单题得分，可单独查看已开放的答题卡。',
     };
   }
   if (data.sheetDatas == null || data.sheetDatas === '')
-    return { questions: [], questionNotice: '智学网暂无逐题得分记录，可单独查看答题卡。' };
+    return { images, questions: [], questionNotice: '智学网暂无逐题得分记录，可单独查看答题卡。' };
   const sheetData = parse(sheetDataSchema, json(data.sheetDatas, 'sheetDatas'), '逐题记录');
   const records = sheetData.userAnswerRecordDTO.answerRecordDetails;
   const kinds = questionKinds(sheetData.answerSheetLocationDTO);
-  const regions = answerRegions(data, sheetData);
+  const regions = images.length
+    ? zhixueRegions(sheetData.answerSheetLocationDTO, records.length, images.length)
+    : undefined;
   const imageOwners = new Map<string, number>();
   const regionKeys = new Map<number, string>();
   records.forEach((record, index) => {
@@ -168,7 +169,7 @@ export function zhixueQuestions(raw: unknown): {
     const kind = kinds.get(index) ?? (record.answerType === 's02Image' ? 'subjective' : undefined);
     if (kind !== 'subjective' || (record.answerType != null && record.answerType !== 's02Image'))
       return;
-    const entries = regions.get(index);
+    const entries = regions?.get(index);
     if (!entries?.length) return;
     const key = JSON.stringify(entries.map((entry) => [entry.pageIndex, entry.region]));
     regionKeys.set(index, key);
@@ -231,8 +232,27 @@ export function zhixueQuestions(raw: unknown): {
     });
   });
   return {
+    images,
+    records,
+    regions,
     questions,
     ...(!questions.length ? { questionNotice: '智学网暂无逐题得分记录，可单独查看答题卡。' } : {}),
+  };
+}
+
+export function zhixueQuestions(
+  raw: unknown,
+  subject?: Pick<SubjectScore, 'id' | 'subject'>,
+): { questions: QuestionScore[]; questionNotice?: string; answerSheets?: AnswerSheet[] } {
+  const { questions, questionNotice, images } = parseSheet(
+    raw,
+    subject?.id ?? '',
+    subject?.subject ?? '',
+  );
+  return {
+    questions,
+    ...(questionNotice ? { questionNotice } : {}),
+    ...(subject && images.length ? { answerSheets: images } : {}),
   };
 }
 
@@ -328,26 +348,24 @@ export function zhixueQuestionSheets(
   subject: string,
   questionId: string,
 ): AnswerSheet[] {
-  const question = zhixueQuestions(raw).questions.find(
+  const { questions, records, regions, images } = parseSheet(raw, subjectId, subject);
+  const question = questions.find(
     (item) =>
       item.id === questionId &&
       item.kind === 'subjective' &&
       item.providerContext?.answerImageAvailable === 'true',
   );
-  if (!question)
+  if (!question || !records)
     throw new ProviderError('NOT_FOUND', '智学网暂无此题可定位的作答区域，可返回查看整页答题卡');
-  const data = parse(responseSchema, raw, '响应');
-  const sheetData = parse(sheetDataSchema, json(data.sheetDatas, 'sheetDatas'), '逐题记录');
-  const index = sheetData.userAnswerRecordDTO.answerRecordDetails.findIndex(
+  const index = records.findIndex(
     (record, i) => String(record.topicNumber ?? i + 1) === questionId,
   );
-  const regions = answerRegions(data, sheetData).get(index);
-  if (!regions?.length)
+  const entries = regions?.get(index);
+  if (!entries?.length)
     throw new ProviderError('NOT_FOUND', '智学网暂无此题完整的作答区域，可返回查看整页答题卡');
-  const images = zhixueSheets(data, subjectId, subject);
-  return regions.map((entry) => {
+  return entries.map((entry) => {
     const labels = entry.questionIndices.map((recordIndex) => {
-      const record = sheetData.userAnswerRecordDTO.answerRecordDetails[recordIndex];
+      const record = records[recordIndex];
       return String(record.dispTitle ?? record.topicNumber ?? recordIndex + 1).trim();
     });
     const caption =

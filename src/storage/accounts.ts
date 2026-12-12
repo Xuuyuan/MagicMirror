@@ -1,7 +1,7 @@
 import * as Crypto from 'expo-crypto';
 import { z } from 'zod';
 import { ProviderError, type LocalAccount } from '@/src/domain/models';
-import { sessionSchema, sessionStorage } from './session';
+import { legacyMigrationKey, sessionSchema, sessionStorage } from './session';
 import { deleteSecureItem, getSecureItem, setSecureItem } from './secure';
 
 const indexKey = 'magicmirror.accounts.v1';
@@ -195,6 +195,7 @@ export const accountStorage = {
       for (const id of await ids()) await deleteSecureItem(key(id));
       await deleteSecureItem(indexKey);
       await deleteSecureItem(activeKey);
+      await deleteSecureItem(legacyMigrationKey);
     });
   },
   setActive: (id: string, active?: () => boolean) =>
@@ -203,6 +204,9 @@ export const accountStorage = {
     }),
   migrate(providerIds: string[]) {
     return serialize(async () => {
+      // 只有全部平台迁移并清理成功才跳过后续扫描。注册平台变化时重新检查。
+      const version = JSON.stringify([...providerIds].sort());
+      if ((await getSecureItem(legacyMigrationKey).catch(() => null)) === version) return;
       let existing: LocalAccount[] | undefined;
       for (const providerId of providerIds) {
         const session = await sessionStorage.load(providerId);
@@ -227,6 +231,8 @@ export const accountStorage = {
         // Only remove the old entry after the new account has been saved.
         await sessionStorage.remove(providerId);
       }
+      // 标记仅用于加速启动，写入失败时下次重新扫描即可。
+      await setSecureItem(legacyMigrationKey, version).catch(() => undefined);
     });
   },
 };

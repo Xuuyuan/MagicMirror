@@ -5,6 +5,7 @@ import { Image, View } from 'react-native';
 import { Button, RadioButton, Text } from 'react-native-paper';
 import { useAccounts } from '@/src/accounts-context';
 import { withAccount } from '@/src/services/accounts';
+import { refreshChangedExamList } from '@/src/services/exam-list';
 import { accountQueryKeys } from '@/src/services/queries';
 import { radius } from '@/src/theme';
 import { Screen, Header, Body, Card, ErrorCard, LoadingState, backOrHome } from '@/src/ui';
@@ -63,7 +64,7 @@ export default function Claim() {
       ),
     onSuccess: (_result, { accountId, revision, examId }) =>
       Promise.all([
-        queryClient.invalidateQueries({ queryKey: accountQueryKeys.exams(accountId, revision) }),
+        refreshChangedExamList(queryClient, accountId, revision),
         queryClient.invalidateQueries({
           queryKey: accountQueryKeys.unclaimedExams(accountId, revision),
           exact: true,

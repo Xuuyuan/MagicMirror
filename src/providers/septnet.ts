@@ -316,6 +316,7 @@ export interface SeptnetOptions {
 
 type RecentExam = {
   location?: { offset: number; expiresAt: number };
+  extrasAllowedUntil?: number;
   union?: { value: boolean; expiresAt: number };
   subjectsRequest?: symbol;
 };
@@ -727,6 +728,31 @@ export function createSeptnetProvider(options: SeptnetOptions = {}): ScoreProvid
     return data;
   }
 
+  async function getExamExtras(
+    session: AuthSession,
+    examId: string,
+    options?: ProviderRequestOptions,
+  ) {
+    throwIfAborted(options?.signal);
+    const { schoolGuid, grade } = context(session);
+    const key = examCacheKey(session, examId);
+    const recent = recentExams.get(key);
+    // 仅补充本会话刚取得且明确开放的考试，列表缓存本身不能作为访问凭据。
+    if (!recent?.extrasAllowedUntil || recent.extrasAllowedUntil <= Date.now()) return {};
+    if (!recent.union || recent.union.expiresAt <= Date.now()) {
+      await optionalReport(
+        () => examSubjects(session, { examGuid: examId, schoolGuid, grade }, options),
+        '考试属性',
+        options,
+      );
+      throwIfAborted(options?.signal);
+    }
+    // 如果并发查询已经更新该考试或撤销访问，旧响应不得重新展示旧标记。
+    return recentExams.get(key) === recent && recent.union && recent.union.expiresAt > Date.now()
+      ? { isUnion: recent.union.value }
+      : {};
+  }
+
   async function examReportInputs(
     session: AuthSession,
     examId: string,
@@ -985,53 +1011,36 @@ export function createSeptnetProvider(options: SeptnetOptions = {}): ScoreProvid
       if (!Number.isSafeInteger(start) || start < 0)
         throw new ProviderError('UNKNOWN', '分页参数无效');
       const data = await examPage(session, start, 8, options);
-      const target = context(session);
       throwIfAborted(options?.signal);
+      assertSession(session);
       for (const exam of data.list) {
         const key = examCacheKey(session, exam.examGuid);
         if (exam.authView !== 0) recentExams.delete(key);
         const recent = rememberExam(key);
         recent.location = { offset: start, expiresAt: Date.now() + recentExamTtlMs };
+        // 只在列表页的五分钟有效期内允许迟到的徽标查询。成绩仍按原规则实时核验。
+        if (exam.authView === 0) recent.extrasAllowedUntil = Date.now() + 5 * 60_000;
       }
       return Promise.all(
         data.list.map(async (exam) => {
-          // 列表不返回联考属性，只为已可查看考试补取官方科目信息；失败时不猜测校考。
-          let isUnion: boolean | undefined;
-          if (exam.authView === 0) {
-            const cached = recentExams.get(examCacheKey(session, exam.examGuid))?.union;
-            isUnion =
-              cached && cached.expiresAt > Date.now()
-                ? cached.value
-                : (
-                    await optionalReport(
-                      async () =>
-                        (
-                          await examSubjects(
-                            session,
-                            {
-                              examGuid: exam.examGuid,
-                              schoolGuid: target.schoolGuid,
-                              grade: target.grade,
-                            },
-                            options,
-                          )
-                        ).exam_info?.isUnion,
-                      '考试属性',
-                      options,
-                    )
-                  ).data;
-          }
+          const cached = recentExams.get(examCacheKey(session, exam.examGuid))?.union;
+          const extras =
+            exam.authView === 0 &&
+            (!options?.deferExtras || (cached && cached.expiresAt > Date.now()))
+              ? await getExamExtras(session, exam.examGuid, options)
+              : {};
           return {
             id: exam.examGuid,
             name: exam.examName,
             date: exam.time,
             category: (exam.type ?? '').trim() || '其它',
             hasResult: exam.authView === 0,
-            ...(isUnion !== undefined ? { isUnion } : {}),
+            ...extras,
           };
         }),
       );
     },
+    getExamExtras,
     async loadExam(session, examId, options?: ProviderRequestOptions) {
       if (!/^[A-Za-z0-9-]{8,64}$/.test(examId))
         throw new ProviderError('NOT_FOUND', '考试标识无效');

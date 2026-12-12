@@ -6,6 +6,62 @@ import { bentoTokens, radius, tabularNumStyle } from './theme';
 import { Card } from './ui';
 import { DistributionGroups } from './distribution-groups';
 import { RadarChart } from './radar-chart';
+import { ProgressiveRows } from './progressive-rows';
+
+const ComparisonRow = memo(function ComparisonRow({
+  item,
+  metric = '得分率',
+}: {
+  item: NonNullable<ReportSection['comparisons']>[number];
+  metric?: ReportSection['comparisonMetric'];
+}) {
+  const theme = useTheme();
+  const tokens = bentoTokens(theme);
+  const colors = [
+    theme.colors.primary,
+    theme.colors.secondary,
+    theme.colors.tertiary,
+    theme.colors.outline,
+  ];
+  return (
+    <View style={{ gap: 6, paddingVertical: 8 }}>
+      <Text variant="titleSmall">
+        {item.label} · {metric}
+      </Text>
+      {item.series.map((series, index) => (
+        <View
+          key={series.label}
+          accessibilityLabel={`${item.label} ${series.label}${metric} ${series.percent}%`}
+          style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}
+        >
+          <Text variant="labelSmall" style={{ width: 64 }}>
+            {series.label}
+          </Text>
+          <View
+            style={{
+              flex: 1,
+              height: 8,
+              borderRadius: 4,
+              backgroundColor: tokens.subtleSurface,
+            }}
+          >
+            <View
+              style={{
+                width: series.percent === 0 ? 8 : `${series.percent}%`,
+                height: 8,
+                borderRadius: 4,
+                backgroundColor: colors[index % colors.length],
+              }}
+            />
+          </View>
+          <Text variant="bodySmall" style={[tabularNumStyle, { width: 56, textAlign: 'right' }]}>
+            {series.percent}%
+          </Text>
+        </View>
+      ))}
+    </View>
+  );
+});
 
 /** 单个报告卡片的内容区（不含标题与折叠开关）；供 `placement` 指定的功能卡片复用。 */
 export function ReportSectionBody({
@@ -17,13 +73,6 @@ export function ReportSectionBody({
 }) {
   const theme = useTheme();
   const tokens = bentoTokens(theme);
-  const colors = [
-    theme.colors.primary,
-    theme.colors.secondary,
-    theme.colors.tertiary,
-    theme.colors.outline,
-  ];
-  const metric = section.comparisonMetric ?? '得分率';
   let highlightOffset = 0;
   const highlightRows = section.highlightRows?.map((count) => {
     const row = section.highlights?.slice(highlightOffset, highlightOffset + count) ?? [];
@@ -156,48 +205,18 @@ export function ReportSectionBody({
             )}
           </View>
         ))}
-      {expanded &&
-        section.comparisons?.map((item, i) => (
-          <View key={`${item.label}-${i}`} style={{ gap: 6, paddingVertical: 8 }}>
-            <Text variant="titleSmall">
-              {item.label} · {metric}
-            </Text>
-            {item.series.map((series, index) => (
-              <View
-                key={series.label}
-                accessibilityLabel={`${item.label} ${series.label}${metric} ${series.percent}%`}
-                style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}
-              >
-                <Text variant="labelSmall" style={{ width: 64 }}>
-                  {series.label}
-                </Text>
-                <View
-                  style={{
-                    flex: 1,
-                    height: 8,
-                    borderRadius: 4,
-                    backgroundColor: tokens.subtleSurface,
-                  }}
-                >
-                  <View
-                    style={{
-                      width: series.percent === 0 ? 8 : `${series.percent}%`,
-                      height: 8,
-                      borderRadius: 4,
-                      backgroundColor: colors[index % colors.length],
-                    }}
-                  />
-                </View>
-                <Text
-                  variant="bodySmall"
-                  style={[tabularNumStyle, { width: 56, textAlign: 'right' }]}
-                >
-                  {series.percent}%
-                </Text>
-              </View>
-            ))}
-          </View>
-        ))}
+      {expanded && section.comparisons && (
+        <ProgressiveRows
+          items={section.comparisons}
+          renderItem={(item, index) => (
+            <ComparisonRow
+              key={`${item.label}-${index}`}
+              item={item}
+              metric={section.comparisonMetric}
+            />
+          )}
+        />
+      )}
       {section.notesPosition === 'bottom' && noteContent}
     </>
   );

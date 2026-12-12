@@ -1,6 +1,7 @@
 import { createRuiyaProvider } from '@/src/providers/ruiya';
 import { bfzksProvider } from '@/src/providers/bfzks';
 import { clearPlatformCookies } from '../services/platform-cookies';
+import { deferred } from './query-test-utils';
 
 // 测试环境没有 react-native 的 Cookie 容器；用桩断言注销时确实调用了清理逻辑。
 jest.mock('../services/platform-cookies', () => ({
@@ -196,6 +197,65 @@ describe('Ruiya Provider', () => {
     ]);
   });
 
+  it('资料和考试共享在途列表，取消其中一个不会取消另一个', async () => {
+    const page = deferred<Response>();
+    const transport = jest.fn((_url: RequestInfo | URL, _init?: RequestInit) => page.promise);
+    const provider = createRuiyaProvider(transport);
+    const control = new AbortController();
+    const profile = provider.getProfile(session, { signal: control.signal });
+    const list = provider.getExamList({ ...session });
+    control.abort();
+    await expect(profile).rejects.toMatchObject({ name: 'AbortError' });
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(transport.mock.calls[0][1]?.signal?.aborted).toBe(false);
+    page.resolve(response('<a href="/report/singleGroup/EX1">虚构考试</a>'));
+    await expect(list).resolves.toHaveLength(1);
+    await provider.getExamList(session);
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('最后一个订阅取消后立即释放列表，旧请求迟到不影响下一轮读取', async () => {
+    const first = deferred<Response>();
+    const second = deferred<Response>();
+    const transport = jest
+      .fn((_url: RequestInfo | URL, _init?: RequestInit) => second.promise)
+      .mockReturnValueOnce(first.promise);
+    const provider = createRuiyaProvider(transport);
+    const control = new AbortController();
+    const request = provider.getExamList(session, {}, { signal: control.signal });
+    control.abort();
+    await expect(request).rejects.toMatchObject({ name: 'AbortError' });
+    expect(transport.mock.calls[0][1]?.signal?.aborted).toBe(true);
+
+    const list = provider.getExamList({ ...session });
+    first.resolve(response(''));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const joined = provider.getExamList({ ...session });
+    second.resolve(response('<a href="/report/singleGroup/EX1">虚构考试</a>'));
+    await expect(list).resolves.toHaveLength(1);
+    await expect(joined).resolves.toHaveLength(1);
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('复用短期标题但仍刷新开放状态，隔离会话且注销后失效', async () => {
+    let details = 0;
+    let html = reportList;
+    const provider = createRuiyaProvider(async (url) => {
+      if (String(url).endsWith('/report/test/')) return response(html);
+      return response(`<title>考试${++details}</title>`);
+    });
+    const first = { ...session };
+    const list = () => provider.getExamList({ ...first });
+    expect((await list())[0].name).toBe('考试1');
+    expect((await list())[0].name).toBe('考试1');
+    expect((await provider.getExamList({ ...first, accessToken: 'other' }))[0].name).toBe('考试2');
+    html = '';
+    expect(await list()).toEqual([]);
+    await provider.logout(first);
+    html = reportList;
+    expect((await list())[0].name).toBe('考试3');
+  });
+
   it('only fetches missing titles with bounded concurrency and retains the list order', async () => {
     const pendingIds = ['MISS1', 'MISS2', 'MISS3', 'MISS4', 'MISS5', 'MISS6'];
     const links = [
@@ -209,17 +269,24 @@ describe('Ruiya Provider', () => {
     let active = 0;
     let peak = 0;
     const fetches: string[] = [];
+    const first = deferred<void>();
     const provider = createRuiyaProvider(async (input) => {
       const path = new URL(String(input)).pathname;
       if (path === '/report/test/') return response(links);
       const id = path.split('/').at(-1)!;
       fetches.push(id);
       peak = Math.max(peak, ++active);
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (id === 'MISS1') await first.promise;
+      else await Promise.resolve();
       --active;
       return response(`<h1>《虚构详情 ${id} 测评报告》</h1>`);
     });
-    const reported = await provider.getExamList(session);
+    const task = provider.getExamList(session);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const beforeFirstFinished = fetches.length;
+    first.resolve();
+    const reported = await task;
+    expect(beforeFirstFinished).toBe(pendingIds.length);
     expect(fetches).toEqual(pendingIds);
     expect(peak).toBe(4);
     expect(reported.map(({ id, name }) => [id, name])).toEqual([

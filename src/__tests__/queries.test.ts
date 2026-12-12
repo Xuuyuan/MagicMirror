@@ -43,6 +43,43 @@ it('科目详情和统计在冷缓存下共享同一份成绩请求', async () =
   client.clear();
 });
 
+it('共享成绩失败只在内层重试，单科自身的网络失败仍可重试', async () => {
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: {
+        staleTime: 60_000,
+        retry: (count, error) => count < 1 && error instanceof ProviderError && error.retryable,
+        retryDelay: 0,
+      },
+    },
+  });
+  const offline = new ProviderError('NETWORK', '虚构网络错误', true);
+  const getExamResult = jest.fn().mockRejectedValue(offline);
+  const getSubjectDetail = jest.fn().mockRejectedValueOnce(offline).mockResolvedValue({
+    subjectId: 'chem',
+    subject: '化学',
+  });
+  const provider = { getExamResult, getSubjectDetail } as unknown as ScoreProvider;
+  jest.mocked(withAccount).mockImplementation(async (_id, op) => op(provider, session));
+  const detail = subjectQueryOptions(client, 'a', 'r', 'exam', 'chem');
+  const stats = subjectStatisticsQueryOptions(client, 'a', 'r', 'exam', 'chem', true);
+  try {
+    await Promise.all([
+      expect(client.fetchQuery(detail)).rejects.toMatchObject({ code: 'NETWORK' }),
+      expect(client.fetchQuery(stats)).rejects.toMatchObject({ code: 'NETWORK' }),
+    ]);
+    expect(getExamResult).toHaveBeenCalledTimes(2);
+    expect(offline.retryable).toBe(true);
+    expect(getSubjectDetail).not.toHaveBeenCalled();
+    getExamResult.mockResolvedValue(result);
+    await expect(client.fetchQuery(detail)).resolves.toMatchObject({ subjectId: 'chem' });
+    expect(getExamResult).toHaveBeenCalledTimes(3);
+    expect(getSubjectDetail).toHaveBeenCalledTimes(2);
+  } finally {
+    client.clear();
+  }
+});
+
 const session: AuthSession = {
   providerId: 'fictional',
   accountId: 'fictional',

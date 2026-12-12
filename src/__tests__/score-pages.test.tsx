@@ -1,5 +1,6 @@
 /** @jest-environment jsdom */
 import { act, type ReactNode } from 'react';
+import * as Clipboard from 'expo-clipboard';
 import { ProviderError } from '../domain/models';
 import Result from '../../app/result';
 import { ExamMeta } from '../../app/(tabs)/index';
@@ -21,6 +22,7 @@ import {
   archivedSheetColdMessage as mockArchivedSheetColdMessage,
   archivedSheetMessage as mockArchivedSheetMessage,
 } from '../services/sheet-messages';
+jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn(async () => true) }));
 // These tests exercise score rendering, not the native academic-year control.
 jest.mock('../academic-year-picker', () => ({ AcademicYearPicker: () => null }));
 
@@ -42,6 +44,7 @@ const mockSubject: SubjectDetail = {
 };
 const mockResult: ExamResult = {
   examId: 'fictional-exam',
+  displayExamId: 'original-exam',
   examName: '虚构考试',
   totalScore: 65,
   originalTotalScore: 20,
@@ -203,6 +206,15 @@ jest.mock('react-native-paper', () => {
   }
   return {
     List,
+    Portal: 'div',
+    Dialog: Object.assign(
+      ({ children }: { children: ReactNode }) => <div role="dialog">{children}</div>,
+      {
+        Title: 'div',
+        Content: 'div',
+        Actions: 'div',
+      },
+    ),
     useTheme: () => ({ colors: {} }),
     Text: ({
       children,
@@ -227,15 +239,17 @@ jest.mock('react-native-paper', () => {
       </span>
     ),
     Button: ({
+      disabled,
       children,
       onPress,
       accessibilityLabel,
     }: {
+      disabled?: boolean;
       children: ReactNode;
       onPress?: () => void;
       accessibilityLabel?: string;
     }) => (
-      <button aria-label={accessibilityLabel} onClick={onPress}>
+      <button disabled={disabled} aria-label={accessibilityLabel} onClick={onPress}>
         {children}
       </button>
     ),
@@ -369,9 +383,18 @@ jest.mock('../ui', () => ({
   Body: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   Card: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   Badge: ({ label }: { label: string }) => <span data-testid="badge">{label}</span>,
-  Header: ({ title, subtitle }: { title: string; subtitle?: string }) => (
+  showToast: jest.fn(),
+  Header: ({
+    title,
+    subtitle,
+    onTitleLongPress,
+  }: {
+    title: string;
+    subtitle?: string;
+    onTitleLongPress?: () => void;
+  }) => (
     <>
-      <h1>{title}</h1>
+      <h1 onContextMenu={onTitleLongPress}>{title}</h1>
       {subtitle ? <span data-testid="header-subtitle">{subtitle}</span> : null}
     </>
   ),
@@ -449,6 +472,46 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+});
+
+it.each([
+  [Result, '考试ID', 'original-exam'],
+  [Subject, '科目ID', 'fictional-subject'],
+] as const)('长按详情标题复制 ID %p', async (Page, label, id) => {
+  await act(async () => root.render(<Page />));
+  await act(async () => {
+    container.querySelector('h1')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+  });
+  const dialog = container.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain(label + id);
+  await act(async () => dialog.querySelector('button')!.click());
+  expect(Clipboard.setStringAsync).toHaveBeenCalledWith(id);
+  expect(container.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it('科目名回退时提示平台名称且只能关闭', async () => {
+  const original = mockSubject.subjectId;
+  const get = providerRegistry.get as unknown as jest.Mock;
+  get.mockReturnValue({ metadata: { name: '虚构平台' } });
+  try {
+    mockSubject.subjectId = mockSubject.subject;
+    await act(async () => root.render(<Subject />));
+    await act(async () => {
+      container
+        .querySelector('h1')!
+        .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+    });
+    const dialog = container.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain('当前Provider【虚构平台】不支持获取科目ID。');
+    const buttons = dialog.querySelectorAll('button');
+    expect(buttons[0].disabled).toBe(true);
+    await act(async () => buttons[1].click());
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(Clipboard.setStringAsync).not.toHaveBeenCalled();
+  } finally {
+    mockSubject.subjectId = original;
+    get.mockReset();
+  }
 });
 
 it.each([Result, Subject])('网络刷新失败保留成绩，权限撤销后隐藏缓存 %p', async (Page) => {
@@ -1388,6 +1451,54 @@ it('科目详情同时显示赋分和原始分', async () => {
   expect(container.querySelector('[data-testid="badge"]')?.textContent).toBe('B4 36-43%');
   expect(container.textContent).not.toContain('等第 B4');
   expect(container.textContent).not.toContain('赋分');
+});
+
+it.each(['知识章节', '题组得分率'])('%s 分帧展开并复用已有行', async (title) => {
+  jest.useFakeTimers();
+  const labels = Array.from({ length: 23 }, (_, index) => `虚构条目 ${index + 1}`);
+  const read = jest.fn();
+  if (title === '知识章节') {
+    mockSubject.chapterAnalysis = labels.map((label) => ({ label, values: { 得分: '0' } }));
+    Object.defineProperty(mockSubject.chapterAnalysis[0], 'values', {
+      get: read.mockReturnValue({ 得分: '0' }),
+    });
+  } else {
+    const series = [{ label: '本人', percent: 0 }];
+    const comparisons = labels.map((label) => ({ label, series }));
+    Object.defineProperty(comparisons[0], 'series', { get: read.mockReturnValue(series) });
+    mockSubject.reportSections = [{ id: 'rates', title, comparisons }];
+  }
+  const toggle = async (action: string) =>
+    act(async () =>
+      container.querySelector<HTMLButtonElement>(`[aria-label="${action}${title}"]`)!.click(),
+    );
+  const frame = async () =>
+    act(async () => {
+      jest.advanceTimersByTime(16);
+    });
+  try {
+    await act(async () => root.render(<Subject />));
+    await toggle('展开');
+    expect(container.textContent).toContain(labels[9]);
+    expect(container.textContent).not.toContain(labels[10]);
+    expect(read).toHaveBeenCalledTimes(1);
+    await frame();
+    expect(container.textContent).toContain(labels[19]);
+    expect(container.textContent).not.toContain(labels[20]);
+    expect(read).toHaveBeenCalledTimes(1);
+    await toggle('收起');
+    await frame();
+    expect(container.textContent).not.toContain(labels[0]);
+    await toggle('展开');
+    expect(container.textContent).not.toContain(labels[10]);
+    await frame();
+    await frame();
+    expect(container.textContent).toContain(labels[22]);
+  } finally {
+    delete mockSubject.chapterAnalysis;
+    delete mockSubject.reportSections;
+    jest.useRealTimers();
+  }
 });
 
 it('知识章节默认收起，展开显示得分等级与基准，缺少满分时保留文字', async () => {

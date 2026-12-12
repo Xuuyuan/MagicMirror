@@ -467,9 +467,9 @@ export function normalizeV25Sheet(raw: unknown): unknown {
   });
   return {
     ...sheet,
-    sheetDatas: JSON.stringify({
+    sheetDatas: {
       ...data,
       userAnswerRecordDTO: { ...data.userAnswerRecordDTO, answerRecordDetails: records },
-    }),
+    },
   };
 }

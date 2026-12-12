@@ -192,8 +192,10 @@ it('preserves the legacy single-image method for existing providers', async () =
 it('treats empty region results as unavailable without guessing a legacy fallback', async () => {
   mockPlural.mockResolvedValue([]);
   await render(student);
+  // 继承 QueryClient 的 ProviderError.retryable 判定，缺图或无权限时不重试。
+  expect(mockOptions).not.toHaveProperty('retry');
   await expect(mockOptions.queryFn({ signal: new AbortController().signal })).rejects.toMatchObject(
-    { code: 'NOT_FOUND' },
+    { code: 'NOT_FOUND', retryable: false },
   );
   expect(mockSingle).not.toHaveBeenCalled();
 });

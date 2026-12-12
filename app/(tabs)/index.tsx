@@ -1,5 +1,11 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { router } from 'expo-router';
 import { memo, useCallback, useMemo, useState } from 'react';
 import { FlatList, Pressable, ScrollView, useWindowDimensions, View } from 'react-native';
@@ -18,10 +24,15 @@ import { ProviderError, type ExamSummary } from '@/src/domain/models';
 import { providerRegistry } from '@/src/providers/registry';
 import { withAccount } from '@/src/services/accounts';
 import { supportsExamBinding } from '@/src/services/exam-binding';
-import { mergeExamPages, nextExamPageOffset } from '@/src/services/exams';
+import {
+  examExtraIds,
+  examExtrasOptions,
+  examListOptions,
+  refreshChangedExamList,
+} from '@/src/services/exam-list';
+import { mergeExamPages } from '@/src/services/exams';
 import {
   academicYearsQueryOptions,
-  accountQueryKeys,
   profilesQueryOptions,
   unclaimedExamsQueryOptions,
 } from '@/src/services/queries';
@@ -102,7 +113,7 @@ function AccountQuickSwitcherSheet({
   const supportsProfiles = !!(provider?.getProfiles && provider?.selectProfile);
   const profiles = useQuery({
     ...profilesQueryOptions(active?.id ?? '', active?.revision),
-    enabled: !!active && supportsProfiles,
+    enabled: visible && !!active && supportsProfiles,
   });
   const selectedId = active?.selectedProfile?.id;
   const needsSync =
@@ -333,6 +344,7 @@ function ExamListSkeleton() {
 
 const ExamCard = memo(function ExamCard({
   item,
+  isUnion,
   claiming,
   loadingThis,
   failed,
@@ -340,6 +352,7 @@ const ExamCard = memo(function ExamCard({
   loadExam,
 }: {
   item: ExamSummary;
+  isUnion?: boolean;
   claiming: boolean;
   loadingThis: boolean;
   failed: boolean;
@@ -381,7 +394,10 @@ const ExamCard = memo(function ExamCard({
           >
             {item.name}
           </Text>
-          <ExamMeta exam={item} loading={loadingThis} />
+          <ExamMeta
+            exam={isUnion === undefined ? item : { ...item, isUnion }}
+            loading={loadingThis}
+          />
         </View>
         {!unavailable ? (
           <MaterialCommunityIcons name="chevron-right" size={20} color={tokens.textMuted} />
@@ -426,29 +442,8 @@ export default function ExamsHome() {
     years.data?.find((year) => year.id === active?.academicYear)?.id ?? years.data?.[0]?.id;
 
   const examOptions = {
-    queryKey: [
-      'account',
-      active?.id,
-      active?.revision,
-      'exams',
-      ...(yearsSupported ? [academicYear] : []),
-    ],
+    ...examListOptions(active?.id ?? '', active?.revision, academicYear),
     enabled: !!active && !storageError && (!yearsSupported || (!!academicYear && !!years.data)),
-    initialPageParam: 0,
-    staleTime: 5 * 60 * 1000,
-    queryFn: ({ pageParam, signal }: { pageParam: number; signal: AbortSignal }) =>
-      withAccount(
-        active!.id,
-        (provider, session, requestSignal) =>
-          provider.getExamList(
-            session,
-            { offset: pageParam, ...(yearsSupported ? { academicYear } : {}) },
-            { signal: requestSignal },
-          ),
-        signal,
-        active?.revision,
-      ),
-    getNextPageParam: nextExamPageOffset,
   };
   const query = useInfiniteQuery(examOptions);
 
@@ -468,7 +463,10 @@ export default function ExamsHome() {
     ...unclaimedExamsQueryOptions(active?.id ?? '', active?.revision),
     enabled: claimsSupported,
   });
-  const profiles = useQuery(profilesQueryOptions(active?.id ?? '', active?.revision));
+  const profiles = useQuery({
+    ...profilesQueryOptions(active?.id ?? '', active?.revision),
+    enabled: !!active?.revision && !storageError && showExamStudentName,
+  });
 
   const claim = useMutation({
     mutationFn: ({
@@ -489,10 +487,8 @@ export default function ExamsHome() {
         undefined,
         revision,
       ),
-    onSuccess: (_result, { accountId, revision }) =>
-      void queryClient.invalidateQueries({
-        queryKey: accountQueryKeys.exams(accountId, revision),
-      }),
+    onSuccess: (_result, { accountId, revision, examId }) =>
+      refreshChangedExamList(queryClient, accountId, revision, examId),
   });
 
   const claimForAccount =
@@ -503,6 +499,30 @@ export default function ExamsHome() {
 
   const accountId = active?.id;
   const revision = active?.revision;
+  const showExtras =
+    !!active && !storageError && !!providerRegistry.get(active.providerId)?.getExamExtras;
+  const [visiblePages, setVisiblePages] = useState<number[]>([0]);
+  const pageByExam = useMemo(() => {
+    const indices = new Map<string, number>();
+    if (showExtras) pages?.forEach((page, i) => page.forEach((exam) => indices.set(exam.id, i)));
+    return indices;
+  }, [showExtras, pages]);
+  const extraQueries = useMemo(() => {
+    if (!showExtras || !accountId || !revision || !pages) return [];
+    return pages.flatMap((page, index) => {
+      if (pages.length > 1 && !visiblePages.includes(index)) return [];
+      const ids = examExtraIds(page).filter((id) => pageByExam.get(id) === index);
+      return ids.length ? [examExtrasOptions(accountId, revision, ids)] : [];
+    });
+  }, [showExtras, accountId, revision, pages, visiblePages, pageByExam]);
+  const extras = useQueries({ queries: extraQueries });
+  const extraFailure = extras.find((result) => result.error);
+  const unionById = new Map<string, boolean>();
+  for (const result of extras) {
+    if (result.error) continue;
+    for (const item of result.data ?? [])
+      if (item.isUnion !== undefined) unionById.set(item.id, item.isUnion);
+  }
   const { mutate } = claim;
   const loadExam = useCallback(
     (examId: string) => {
@@ -606,6 +626,17 @@ export default function ExamsHome() {
       ) : (
         <FlatList
           data={exams}
+          onViewableItemsChanged={({ viewableItems }) => {
+            if (!pageByExam.size || !viewableItems.length) return;
+            const next = [
+              ...new Set(viewableItems.map(({ item }) => pageByExam.get(item.id) ?? 0)),
+            ];
+            if (
+              next.length !== visiblePages.length ||
+              next.some((page, i) => page !== visiblePages[i])
+            )
+              setVisiblePages(next);
+          }}
           keyExtractor={(exam) => exam.id}
           contentContainerStyle={{ padding: 16, gap: 12, flexGrow: 1, paddingBottom: 24 }}
           refreshing={query.isRefetching}
@@ -668,6 +699,12 @@ export default function ExamsHome() {
               ) : null}
               {query.error ? (
                 <ErrorCard error={query.error} retry={refreshExams} accountId={active.id} />
+              ) : extraFailure ? (
+                <ErrorCard
+                  error={extraFailure.error}
+                  retry={() => void extraFailure.refetch()}
+                  accountId={active.id}
+                />
               ) : null}
             </View>
           }
@@ -682,6 +719,7 @@ export default function ExamsHome() {
           renderItem={({ item }) => (
             <ExamCard
               item={item}
+              isUnion={item.hasResult ? unionById.get(item.id) : undefined}
               claiming={claiming}
               loadingThis={claiming && claim.variables?.examId === item.id}
               failed={claimForAccount && !!claim.error && claim.variables?.examId === item.id}

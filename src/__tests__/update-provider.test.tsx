@@ -17,6 +17,13 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const mockCheck = jest.fn();
 const mockDownload = jest.fn();
 const mockInstall = jest.fn();
+const mockMarkdown = jest.fn();
+jest.mock('react-native-markdown-display', () => {
+  return function Markdown({ children }: { children: string }) {
+    mockMarkdown(children);
+    return <span>{children}</span>;
+  };
+});
 jest.mock('../services/updates', () => ({
   ...jest.requireActual('../services/updates'),
   checkForUpdate: (...args: unknown[]) => mockCheck(...args),
@@ -210,16 +217,21 @@ it('retries only the download after both sources fail, then only installation if
 });
 
 it('waits for APK verification even after the native download reports 100 percent', async () => {
+  mockMarkdown.mockClear();
   await openRelease();
   let verified!: (uri: string) => void;
   const pending = new Promise<string>((resolve) => {
     verified = resolve;
   });
+  let report!: (value: number) => void;
   mockDownload.mockImplementationOnce((_release, progress: (value: number) => void) => {
-    progress(1);
+    report = progress;
     return pending;
   });
   await click('下载');
+  await act(async () => report(0.5));
+  expect(container.textContent).toContain('已下载 50%');
+  await act(async () => report(1));
   expect(container.textContent).toContain('正在校验更新包');
   expect(button('安装')).toBeUndefined();
   expect(button('关闭')).toBeUndefined();
@@ -228,6 +240,8 @@ it('waits for APK verification even after the native download reports 100 percen
   expect(mockCheck).not.toHaveBeenCalled();
   await act(async () => verified(downloadedUri));
   expect(button('安装')).toBeDefined();
+  expect(mockMarkdown).toHaveBeenCalledTimes(1);
+  expect(mockMarkdown).toHaveBeenCalledWith(release.notes);
 });
 
 it.each([

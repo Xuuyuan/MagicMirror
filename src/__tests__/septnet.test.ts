@@ -259,6 +259,41 @@ describe('Septnet Provider（无网络）', () => {
     });
   });
 
+  it('延后补充联考属性，仅在当前会话明确开放后请求，保留取消和登录错误', async () => {
+    const session: AuthSession = {
+      providerId: 'septnet',
+      accountId: 'fictional',
+      accessToken: 'TEST_TOKEN_0123456789',
+      providerContext: { schoolGuid: 'SCHOOL-GUID-0001', grade: 'a10' },
+    };
+    const { provider, transport } = setup([
+      obfuscated(examList),
+      { status: 401 },
+      sealed(subjects),
+      obfuscated({ list: [{ ...examList.list[0], authView: 2 }] }),
+    ]);
+    const [open, locked] = await provider.getExamList(session, {}, { deferExtras: true });
+    expect(open.isUnion).toBeUndefined();
+    expect(await provider.getExamExtras!(session, locked.id)).toEqual({});
+    const other = { ...session, accessToken: 'OTHER_TOKEN_0123456789' };
+    expect(await provider.getExamExtras!(other, open.id)).toEqual({});
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      provider.getExamExtras!(session, open.id, { signal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(transport).toHaveBeenCalledTimes(1);
+    await expect(provider.getExamExtras!(session, open.id)).rejects.toMatchObject({
+      code: 'SESSION_EXPIRED',
+    });
+    expect(await provider.getExamExtras!(session, open.id)).toEqual({ isUnion: false });
+    expect(await provider.getExamExtras!(session, open.id)).toEqual({ isUnion: false });
+    expect(transport).toHaveBeenCalledTimes(3);
+    await provider.getExamList(session, {}, { deferExtras: true });
+    expect(await provider.getExamExtras!(session, open.id)).toEqual({});
+    expect(transport).toHaveBeenCalledTimes(4);
+  });
+
   it('跑通登录/资料/列表/成绩/注销全链路', async () => {
     const profileBody = sealed({
       schoolGuid: 'SCHOOL-GUID-0001',

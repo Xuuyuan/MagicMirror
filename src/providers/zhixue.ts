@@ -11,6 +11,7 @@ import {
 import { debugModeEnabled, diagnosticEndpoint, recordDiagnostic } from '../services/diagnostics';
 import { isLoginRequiredError } from '../services/errors';
 import { requestWithTimeout, throwIfAborted, type FetchTransport } from '../services/http';
+import { createSharedRead } from '../services/shared-read';
 import {
   base64ToBytes,
   bytesToBase64,
@@ -201,6 +202,9 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
   // Only pagination control state, never exam/report content. Bounded in memory.
   const cursors = new Map<string, Map<number, Cursor>>();
   const revoked = new WeakSet<AuthSession>();
+  const homeChecks = createSharedRead<void>();
+  const yearReads = createSharedRead<Year[]>();
+  const yearCache = new Map<string, { values: Year[]; expiresAt: number }>();
   async function request(
     host: string,
     path: string,
@@ -372,19 +376,57 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
       );
     return data;
   }
-  async function years(session: AuthSession, options?: ProviderRequestOptions) {
+  function homeKey(session: AuthSession) {
+    const data = session.providerContext;
+    return JSON.stringify([
+      session.accountId,
+      session.accessToken,
+      data?.studentId,
+      data?.userType ?? 'PARENT',
+      data?.host,
+    ]);
+  }
+  // 只合并首页资料和学年查询同时进行的核验。读取考试内容前后仍各自向平台确认身份。
+  async function verifyHome(session: AuthSession, options?: ProviderRequestOptions) {
     const data = context(session);
-    return parse(
-      yearsSchema,
-      await request(
-        data.host,
-        '/zhixuebao/base/common/academicYear',
-        session.accessToken,
-        {},
-        options,
-      ),
-      '学年',
-    );
+    await homeChecks.run(homeKey(session), options?.signal, async (signal) => {
+      await verify(session, { signal });
+    });
+    return data;
+  }
+  async function years(
+    session: AuthSession,
+    options?: ProviderRequestOptions,
+    page?: { academicYear?: string },
+  ) {
+    const data = context(session);
+    const key = homeKey(session);
+    const cached = yearCache.get(key);
+    if (
+      page &&
+      cached &&
+      cached.expiresAt > Date.now() &&
+      (!page.academicYear || cached.values.some((year) => year.code === page.academicYear))
+    )
+      return cached.values;
+    return yearReads.run(key, options?.signal, async (signal) => {
+      const values = parse(
+        yearsSchema,
+        await request(
+          data.host,
+          '/zhixuebao/base/common/academicYear',
+          session.accessToken,
+          {},
+          { signal },
+        ),
+        '学年',
+      );
+      throwIfAborted(signal);
+      yearCache.delete(key);
+      if (yearCache.size >= 8) yearCache.delete(yearCache.keys().next().value!);
+      yearCache.set(key, { values, expiresAt: Date.now() + 60_000 });
+      return values;
+    });
   }
   function currentYear(values: Year[]) {
     return (
@@ -762,7 +804,7 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
       },
     },
     async getProfile(session, options) {
-      const data = await verify(session, options);
+      const data = await verifyHome(session, options);
       return {
         id: data.studentId,
         displayName: data.studentName,
@@ -771,7 +813,7 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
       };
     },
     async getAcademicYears(session, options) {
-      await verify(session, options);
+      await verifyHome(session, options);
       const values = await years(session, options);
       const selected = currentYear(values);
       return [...values]
@@ -782,7 +824,7 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
     },
     async getExamList(session, page, options) {
       const data = await verify(session, options);
-      const values = await years(session, options);
+      const values = await years(session, options, page ?? {});
       const year = page?.academicYear
         ? values.find((value) => value.code === page.academicYear)
         : currentYear(values);
@@ -864,7 +906,7 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
         if (cursors.size >= 32) cursors.delete(cursors.keys().next().value!);
         cursors.set(key, checkpoints!);
       }
-      return exams;
+      return exams.length ? Object.assign(exams, { hasNextPage: result.hasNextPage }) : exams;
     },
     async getExamResult(session, examId, options) {
       const data = await verify(session, options);
@@ -883,6 +925,7 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
       const examName = main.totalScore?.examName?.trim();
       const result: ExamResult = {
         examId,
+        displayExamId: exam.examId,
         examName: examName || '考试报告',
         ...(!examName ? { examNameIsFallback: true } : {}),
         subjects,
@@ -962,11 +1005,10 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
                   prepared: config,
                 });
                 const sheetRaw = normalizeV25Sheet(raw);
-                sheetQuestions = zhixueQuestions(sheetRaw).questions;
+                const parsed = zhixueQuestions(sheetRaw, subject);
+                sheetQuestions = parsed.questions;
                 correctAnswers = v25ObjectAnswers(sheetRaw);
-                // 只预填成功解析的整页，空结果、归档或错误仍由独立查询处理。
-                const pages = zhixueSheets(raw, subjectId, subject.subject, 'v25');
-                if (pages.length) answerSheets = pages;
+                answerSheets = parsed.answerSheets;
               } catch (error) {
                 throwIfAborted(options?.signal);
                 if (
@@ -1049,8 +1091,9 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
       let parsed: ReturnType<typeof zhixueQuestions>;
       try {
         const { raw } = await checksheet(session, exam, subjectId, options, { route });
-        parsed = zhixueQuestions(raw);
+        parsed = zhixueQuestions(raw, subject);
       } catch (error) {
+        if (error instanceof StudentChangedError) throw error;
         if (!(error instanceof ProviderError) || !['NOT_FOUND', 'RESTRICTED'].includes(error.code))
           throw error;
         return complete({ questions: [], questionNotice: error.message });
@@ -1065,7 +1108,7 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
           { examId: exam.examId, paperId: subjectId },
           options,
         );
-        parsed = zhixueQuestionAnswers(parsed.questions, analysis);
+        parsed = { ...parsed, ...zhixueQuestionAnswers(parsed.questions, analysis) };
       } catch (error) {
         throwIfAborted(options?.signal);
         if (!(error instanceof ProviderError) || error.code === 'SESSION_EXPIRED') throw error;
@@ -1148,6 +1191,10 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
     },
     async logout(session) {
       revoked.add(session);
+      const scope = homeKey(session);
+      homeChecks.cancel(scope);
+      yearReads.cancel(scope);
+      yearCache.delete(scope);
       for (const key of cursors.keys()) {
         const [parent, , token] = JSON.parse(key) as string[];
         if (parent === session.accountId && token === session.accessToken) cursors.delete(key);

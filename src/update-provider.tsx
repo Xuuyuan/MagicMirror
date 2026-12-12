@@ -1,5 +1,6 @@
 import {
   createContext,
+  memo,
   useCallback,
   useContext,
   useEffect,
@@ -61,12 +62,12 @@ function releaseAssetKey(release: UpdateRelease): string {
   ]);
 }
 
-function ReleaseNotes({ notes }: { notes: string }) {
+const ReleaseNotes = memo(function ReleaseNotes({ notes }: { notes: string }) {
   const theme = useTheme();
   return (
     <Markdown style={{ body: { color: theme.colors.onSurface, fontSize: 14 } }}>{notes}</Markdown>
   );
-}
+});
 
 async function loadState(): Promise<UpdateState> {
   try {
