@@ -2,6 +2,7 @@ import * as Crypto from 'expo-crypto';
 import { z } from 'zod';
 import {
   ProviderError,
+  type AnswerSheet,
   type AuthSession,
   type ExamResult,
   type SheetArchiveState,
@@ -937,6 +938,7 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
         ]);
         let questions: ReturnType<typeof zhixueQuestions> = { questions: [] };
         let averageScore: number | undefined;
+        let answerSheets: AnswerSheet[] | undefined;
         if (
           config.permissions.showScoreFlag &&
           config.modules.includes('topicAnswerSituation_v2025')
@@ -956,6 +958,9 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
                 const sheetRaw = normalizeV25Sheet(raw);
                 sheetQuestions = zhixueQuestions(sheetRaw).questions;
                 correctAnswers = v25ObjectAnswers(sheetRaw);
+                // 只预填成功解析的整页，空结果、归档或错误仍由独立查询处理。
+                const pages = zhixueSheets(raw, subjectId, subject.subject, 'v25');
+                if (pages.length) answerSheets = pages;
               } catch (error) {
                 throwIfAborted(options?.signal);
                 if (!(error instanceof ProviderError) || error.code === 'SESSION_EXPIRED')
@@ -1004,6 +1009,7 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
         return {
           ...visibleDetail,
           ...questions,
+          ...(answerSheets ? { answerSheets } : {}),
           reportSections,
           ...(averageScore !== undefined
             ? {

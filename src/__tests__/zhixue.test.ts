@@ -334,6 +334,17 @@ it('uses mixed official modules for v25 results, blocks closed analysis and pres
     reference: 0,
   });
   const detail = await provider.getSubjectDetail!(session, encoded, 'paper', result);
+  expect(detail.answerSheets).toEqual([
+    {
+      subjectId: 'paper',
+      subject: detail.subject,
+      url: modernSheet.sheetImages[0],
+      watermarked: false,
+    },
+  ]);
+  expect(
+    transport.mock.calls.filter(([url]) => String(url).includes('/getCheckSheet')),
+  ).toHaveLength(1);
   expect(detail.questions?.[0]).toMatchObject({ id: '1', score: 0, myAnswer: 'B' });
   expect(detail.questionNotice).toBeUndefined();
   expect(detail.questions?.[0].answer).toBeUndefined();

@@ -394,6 +394,21 @@ describe('海豚阅卷 Provider（无网络，虚构数据）', () => {
     expect(transport).toHaveBeenCalledTimes(2);
   });
 
+  it('并发查分共享进行中的归属核对，取消一个消费者不影响其他请求，后续仍实时核对', async () => {
+    const { provider, transport } = setup(standardRoutes());
+    const controller = new AbortController();
+    const first = provider.getExamResult(freshSession(), '9001', { signal: controller.signal });
+    const next = provider.getExamResult(freshSession(), '9002');
+    controller.abort();
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(next).resolves.toMatchObject({ examId: '9002' });
+    const checks = () =>
+      transport.mock.calls.filter(([url]) => String(url).includes('/exams?')).length;
+    expect(checks()).toBe(1);
+    await provider.getExamResult(freshSession(), '9001');
+    expect(checks()).toBe(2);
+  });
+
   it('getExamResult：总分汇总行映射总分与名次，科目行映射分数与班级/年级均分', async () => {
     const { provider } = setup(standardRoutes());
     const result = await provider.getExamResult(freshSession(), '9001');

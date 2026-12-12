@@ -197,6 +197,14 @@ export function createHaitunyuejuanProvider(options: HaitunyuejuanOptions = {}):
   // 弱引用让注销后的会话立即本地失效，而不必长期持有 token。
   const revoked = new WeakSet<AuthSession>();
   const examSnapshots = new Map<string, ExamListSnapshot>();
+  const ownershipChecks = new Map<
+    string,
+    {
+      controller: AbortController;
+      readers: number;
+      promise: ReturnType<typeof readExams>;
+    }
+  >();
 
   function assertSession(session: AuthSession): void {
     if (
@@ -282,6 +290,39 @@ export function createHaitunyuejuanProvider(options: HaitunyuejuanOptions = {}):
       signal: options?.signal,
     });
     return parse(examsSchema, response.data, '考试列表');
+  }
+
+  // 成绩必须实时核对考试归属。只共享未完成的核对，不能使用分页快照。
+  function currentExams(session: AuthSession, signal?: AbortSignal) {
+    throwIfAborted(signal);
+    contextBinding(session);
+    const key = examListKey(session);
+    let pending = ownershipChecks.get(key);
+    if (!pending) {
+      const controller = new AbortController();
+      const promise = readExams(session, { signal: controller.signal }).finally(() => {
+        if (ownershipChecks.get(key)?.controller === controller) ownershipChecks.delete(key);
+      });
+      pending = { controller, promise, readers: 0 };
+      ownershipChecks.set(key, pending);
+    }
+    const task = pending;
+    task.readers++;
+    return new Promise<Awaited<typeof task.promise>>((resolve, reject) => {
+      function cancel() {
+        if (--task.readers === 0 && ownershipChecks.get(key) === task) {
+          ownershipChecks.delete(key);
+          task.controller.abort();
+        }
+        const error = new Error('请求已取消');
+        error.name = 'AbortError';
+        reject(error);
+      }
+      signal?.addEventListener('abort', cancel, { once: true });
+      task.promise
+        .then(resolve, reject)
+        .finally(() => signal?.removeEventListener('abort', cancel));
+    });
   }
 
   async function examsForPage(
@@ -468,13 +509,15 @@ export function createHaitunyuejuanProvider(options: HaitunyuejuanOptions = {}):
     async getExamResult(session, examId, options?: ProviderRequestOptions) {
       if (!numericId(examId)) throw new ProviderError('NOT_FOUND', '考试标识无效');
       const [exams, rows] = await Promise.all([
-        readExams(session, options),
+        currentExams(session, options?.signal),
         request(
           session,
           withQuery(session, `/api/student/v1/exams/${encodeURIComponent(examId)}/subjects`),
           { signal: options?.signal },
         ).then((body) => parse(z.array(subjectRowSchema), body.data, '科目成绩')),
       ]);
+      throwIfAborted(options?.signal);
+      assertSession(session);
       const exam = exams.find((item) => String(item.examId) === examId);
       if (!exam) throw new ProviderError('NOT_FOUND', '在最近的考试中没有找到该考试');
       // 首行是总分汇总（subjectId=0、科目名为空），其余为科目行。
@@ -689,7 +732,9 @@ export function createHaitunyuejuanProvider(options: HaitunyuejuanOptions = {}):
       }));
     },
     async logout(session) {
-      examSnapshots.delete(examListKey(session));
+      const key = examListKey(session);
+      examSnapshots.delete(key);
+      ownershipChecks.delete(key);
       revoked.add(session);
     },
   };
