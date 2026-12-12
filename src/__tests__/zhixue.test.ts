@@ -213,6 +213,8 @@ it('uses mixed official modules for v25 results, blocks closed analysis and pres
   const encoded = await examId();
   const perms = { showScoreFlag: true, showLevelFlag: true };
   const controls = { setLevel: true, showDownloadOriginalPaper: true, showKnowledge: false };
+  let switchOnSheet = false;
+  let changedStudent = false;
   const modernSheet = {
     ...sheetFixture,
     sheetImages: ['https://fictional-storage.example/page-1.png'],
@@ -283,7 +285,13 @@ it('uses mixed official modules for v25 results, blocks closed analysis and pres
           errorCode: 0,
           result: { list: [{ dataList: [{ id: 'paper', level: 'E', name: '本次' }] }] },
         };
-      if (url.pathname.endsWith('/getCheckSheet')) return { errorCode: 0, result: modernSheet };
+      if (url.pathname.endsWith('/getCheckSheet')) {
+        changedStudent = switchOnSheet;
+        return { errorCode: 0, result: modernSheet };
+      }
+      if (controls.showKnowledge && url.pathname.endsWith('/getAnswerInfo'))
+        throw new Error('offline');
+      if (url.pathname.endsWith('/getPaperAnalysis')) return { errorCode: 3001 };
       if (url.pathname.endsWith('/getAnswerInfo'))
         return {
           errorCode: 0,
@@ -295,6 +303,8 @@ it('uses mixed official modules for v25 results, blocks closed analysis and pres
         };
       throw new Error('Unapproved modern request');
     }
+    if (changedStudent && url.pathname.endsWith('/getUserInfo'))
+      return { errorCode: 0, result: { ...user, curChildId: 'other' } };
     if (url.pathname.endsWith('/getLevelTrend'))
       return {
         errorCode: 0,
@@ -393,6 +403,14 @@ it('uses mixed official modules for v25 results, blocks closed analysis and pres
   expect(hidden.subjects[0].grade).toBeUndefined();
   expect(hidden.totalScore).toBeUndefined();
   expect(hidden.originalTotalScore).toBeUndefined();
+  controls.showKnowledge = true;
+  perms.showScoreFlag = true;
+  perms.showLevelFlag = true;
+  const open = await provider.getExamResult(session, encoded);
+  const load = () => provider.getSubjectDetail!(session, encoded, 'paper', open);
+  await expect(load()).rejects.toMatchObject({ code: 'SESSION_EXPIRED' });
+  switchOnSheet = true;
+  await expect(load()).rejects.toMatchObject({ code: 'RESTRICTED' });
 });
 it.each([
   'https://evil.test/',

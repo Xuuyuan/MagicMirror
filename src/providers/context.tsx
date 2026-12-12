@@ -11,7 +11,9 @@ import { hydratePreferences, useAppStore } from '@/src/state/app';
 import { schemeColors } from '@/src/theme';
 import { ProviderError } from '@/src/domain/models';
 import { UpdateProvider } from '@/src/update-provider';
+import { createAccountQueryCache } from '@/src/services/query-cache';
 const queryClient = new QueryClient({
+  queryCache: createAccountQueryCache(),
   defaultOptions: {
     queries: {
       retry: (failureCount, error) =>

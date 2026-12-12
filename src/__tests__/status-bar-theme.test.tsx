@@ -25,10 +25,6 @@ jest.mock('react-native-paper', () => ({
 jest.mock('react-native-safe-area-context', () => ({
   SafeAreaProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
-jest.mock('@tanstack/react-query', () => ({
-  QueryClient: class {},
-  QueryClientProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
-}));
 jest.mock('../accounts-context', () => ({
   AccountsProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));

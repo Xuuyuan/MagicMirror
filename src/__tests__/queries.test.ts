@@ -1,4 +1,5 @@
 import { QueryClient } from '@tanstack/react-query';
+import { createAccountQueryCache } from '@/src/services/query-cache';
 import {
   accountQueryKeys,
   answerSheetsQueryOptions,
@@ -52,6 +53,38 @@ const result: ExamResult = {
   examName: '虚构考试',
   subjects: [{ id: 'chem', subject: '化学' }],
 };
+
+it.each(['RESTRICTED', 'SESSION_EXPIRED', 'INVALID_CREDENTIALS'] as const)(
+  '权限错误 %s 清除成绩，后续断网不能恢复旧数据',
+  async (code) => {
+    const client = new QueryClient({ queryCache: createAccountQueryCache() });
+    for (const queryKey of [
+      accountQueryKeys.result('a', 'r', 'exam'),
+      accountQueryKeys.subject('a', 'r', 'exam', 'chem'),
+    ]) {
+      const offline = new ProviderError('NETWORK', 'offline');
+      const denied = new ProviderError(code, 'denied');
+      const queryFn = jest
+        .fn()
+        .mockResolvedValueOnce(65)
+        .mockRejectedValueOnce(offline)
+        .mockRejectedValueOnce(denied)
+        .mockRejectedValueOnce(offline)
+        .mockResolvedValueOnce(80);
+      const refresh = () => client.fetchQuery({ queryKey, queryFn, staleTime: 0 });
+      await refresh();
+      await expect(refresh()).rejects.toBe(offline);
+      expect(client.getQueryData(queryKey)).toBe(65);
+      await expect(refresh()).rejects.toBe(denied);
+      expect(client.getQueryState(queryKey)?.error).toBe(denied);
+      await expect(refresh()).rejects.toBe(offline);
+      expect(client.getQueryData(queryKey)).toBeUndefined();
+      await refresh();
+      expect(client.getQueryData(queryKey)).toBe(80);
+    }
+    client.clear();
+  },
+);
 
 it('binds an archive write to the original account revision and does not replay session-expired writes', async () => {
   const cause = new ProviderError('SESSION_EXPIRED', '虚构会话失效');

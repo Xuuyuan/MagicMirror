@@ -9,6 +9,7 @@ import {
   type SubjectScore,
 } from '../domain/models';
 import { debugModeEnabled, diagnosticEndpoint, recordDiagnostic } from '../services/diagnostics';
+import { isLoginRequiredError } from '../services/errors';
 import { requestWithTimeout, throwIfAborted, type FetchTransport } from '../services/http';
 import {
   base64ToBytes,
@@ -39,6 +40,8 @@ import {
   type ZhixueReportPlan,
 } from './zhixue-v25';
 import type { ProviderRequestOptions, ScoreProvider } from './types';
+
+class StudentChangedError extends ProviderError {}
 
 const id = 'zhixue';
 const www = 'https://www.zhixue.com';
@@ -363,7 +366,10 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
       user.curChildId !== data.studentId ||
       user.userType !== data.userType
     )
-      throw new ProviderError('RESTRICTED', '智学网当前账号或学生已变化，请重新官方网页登录原学生');
+      throw new StudentChangedError(
+        'RESTRICTED',
+        '智学网当前账号或学生已变化，请重新官方网页登录原学生',
+      );
     return data;
   }
   async function years(session: AuthSession, options?: ProviderRequestOptions) {
@@ -963,7 +969,11 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
                 if (pages.length) answerSheets = pages;
               } catch (error) {
                 throwIfAborted(options?.signal);
-                if (!(error instanceof ProviderError) || error.code === 'SESSION_EXPIRED')
+                if (
+                  !(error instanceof ProviderError) ||
+                  error instanceof StudentChangedError ||
+                  isLoginRequiredError(error)
+                )
                   throw error;
                 // The full-sheet endpoint remains available through getAnswerSheets.
                 // A missing optional region map must not imply that the whole answer
@@ -983,6 +993,13 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
             analyze ? req('paper/getPaperAnalysis', params) : undefined,
           ]);
           throwIfAborted(options?.signal);
+          // The sheet also verifies the current student. Never retry a different student.
+          if (sheet.status === 'rejected' && sheet.reason instanceof StudentChangedError)
+            throw sheet.reason;
+          for (const outcome of [sheet, answers, analysis]) {
+            if (outcome.status === 'rejected' && isLoginRequiredError(outcome.reason))
+              throw outcome.reason;
+          }
           if (sheet.status === 'rejected') throw sheet.reason;
           if (answers.status === 'rejected') throw answers.reason;
           const answerInfo = answers.value;
@@ -995,8 +1012,7 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
               questions = zhixueQuestionAnswers(questions.questions, analysis.value);
             } catch (error) {
               throwIfAborted(options?.signal);
-              if (!(error instanceof ProviderError) || error.code === 'SESSION_EXPIRED')
-                throw error;
+              if (!(error instanceof ProviderError)) throw error;
               questions.questionNotice = '参考答案暂不可用，已保留小题得分与我的作答。';
             }
           }
