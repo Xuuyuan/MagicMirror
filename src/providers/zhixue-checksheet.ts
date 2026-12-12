@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { AnswerSheet, QuestionScore, SubjectScore } from '../domain/models';
+import type { AnswerSheet, ImageRegion, QuestionScore, SubjectScore } from '../domain/models';
 import { ProviderError } from '../domain/models';
 import { numericScore, parseValidated } from './codec';
 import { zhixueRegions } from './zhixue-regions';
@@ -127,17 +127,22 @@ function questionKinds(location: unknown): Map<number, QuestionScore['kind']> {
   return kinds;
 }
 
-/** 只解析一次答题记录、整页地址与作答区域。原始记录和区域索引仅供本次解析使用。 */
+/** 仅保留可见题目的区域、页序和标题。签名地址始终使用本次接口响应。 */
+export type ZhixueQuestionIndex = Map<
+  string,
+  { pageIndex: number; region: ImageRegion; caption: string }[]
+>;
+
 function parseSheet(
   raw: unknown,
   subjectId: string,
   subject: string,
+  questionIndex?: ZhixueQuestionIndex,
+  requestedId?: string,
 ): {
   questions: QuestionScore[];
   questionNotice?: string;
   images: AnswerSheet[];
-  records?: z.infer<typeof topicSchema>[];
-  regions?: ReturnType<typeof zhixueRegions>;
 } {
   const data = parse(responseSchema, raw, '响应');
   let images: AnswerSheet[] = [];
@@ -220,6 +225,25 @@ function parseSheet(
         : undefined;
     const regionKey = regionKeys.get(index);
     const hasAnswerRegion = regionKey !== undefined && imageOwners.get(regionKey) === index;
+    if (
+      questionIndex &&
+      hasAnswerRegion &&
+      (requestedId === undefined || requestedId === id) &&
+      !questionIndex.has(id)
+    ) {
+      const entries = regions?.get(index) ?? [];
+      questionIndex.set(
+        id,
+        entries.map(({ pageIndex, region, questionIndices }) => {
+          const labels = questionIndices.map((i) =>
+            String(records[i].dispTitle ?? records[i].topicNumber ?? i + 1).trim(),
+          );
+          const caption =
+            labels.length > 1 ? `第${labels.join('、')}题（合并作答区域）` : `第${label}题`;
+          return { pageIndex, region, caption };
+        }),
+      );
+    }
     questions.push({
       id,
       label,
@@ -233,8 +257,6 @@ function parseSheet(
   });
   return {
     images,
-    records,
-    regions,
     questions,
     ...(!questions.length ? { questionNotice: '智学网暂无逐题得分记录，可单独查看答题卡。' } : {}),
   };
@@ -243,11 +265,13 @@ function parseSheet(
 export function zhixueQuestions(
   raw: unknown,
   subject?: Pick<SubjectScore, 'id' | 'subject'>,
+  questionIndex?: ZhixueQuestionIndex,
 ): { questions: QuestionScore[]; questionNotice?: string; answerSheets?: AnswerSheet[] } {
   const { questions, questionNotice, images } = parseSheet(
     raw,
     subject?.id ?? '',
     subject?.subject ?? '',
+    questionIndex,
   );
   return {
     questions,
@@ -348,28 +372,23 @@ export function zhixueQuestionSheets(
   subject: string,
   questionId: string,
 ): AnswerSheet[] {
-  const { questions, records, regions, images } = parseSheet(raw, subjectId, subject);
-  const question = questions.find(
-    (item) =>
-      item.id === questionId &&
-      item.kind === 'subjective' &&
-      item.providerContext?.answerImageAvailable === 'true',
-  );
-  if (!question || !records)
-    throw new ProviderError('NOT_FOUND', '智学网暂无此题可定位的作答区域，可返回查看整页答题卡');
-  const index = records.findIndex(
-    (record, i) => String(record.topicNumber ?? i + 1) === questionId,
-  );
-  const entries = regions?.get(index);
+  const index: ZhixueQuestionIndex = new Map();
+  const { images } = parseSheet(raw, subjectId, subject, index, questionId);
+  return indexedQuestionSheets(index, images, questionId);
+}
+
+export function indexedQuestionSheets(
+  index: ZhixueQuestionIndex,
+  images: AnswerSheet[],
+  questionId: string,
+): AnswerSheet[] {
+  const entries = index.get(questionId);
   if (!entries?.length)
-    throw new ProviderError('NOT_FOUND', '智学网暂无此题完整的作答区域，可返回查看整页答题卡');
-  return entries.map((entry) => {
-    const labels = entry.questionIndices.map((recordIndex) => {
-      const record = records[recordIndex];
-      return String(record.dispTitle ?? record.topicNumber ?? recordIndex + 1).trim();
-    });
-    const caption =
-      labels.length > 1 ? `第${labels.join('、')}题（合并作答区域）` : `第${question.label}题`;
-    return { ...images[entry.pageIndex], subject: `${subject} · ${caption}`, region: entry.region };
+    throw new ProviderError('NOT_FOUND', '智学网暂无此题可定位的作答区域，可返回查看整页答题卡');
+  return entries.map(({ pageIndex, region, caption }) => {
+    const sheet = images[pageIndex];
+    if (!sheet)
+      throw new ProviderError('NOT_FOUND', '智学网暂无此题完整的作答区域，可返回查看整页答题卡');
+    return { ...sheet, subject: `${sheet.subject} · ${caption}`, region: { ...region } };
   });
 }

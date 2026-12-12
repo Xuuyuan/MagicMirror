@@ -10,8 +10,9 @@ let mockOptions: {
 };
 let mockData: AnswerSheet[] | undefined;
 let mockError: Error | undefined;
-let mockFetching = false;
+let mockFetchStatus: 'idle' | 'paused' | 'fetching' = 'idle';
 const mockGetQueryData = jest.fn();
+const mockGetQueryState = jest.fn();
 const mockPlural = jest.fn();
 const mockSingle = jest.fn();
 const mockSession = { providerId: 'fictional', accountId: 'fictional-account' } as AuthSession;
@@ -19,9 +20,9 @@ const mockProvider: Pick<ScoreProvider, 'getQuestionAnswerSheets' | 'getQuestion
 jest.mock('@tanstack/react-query', () => ({
   useQuery: (options: typeof mockOptions) => {
     mockOptions = options;
-    return { data: mockData, error: mockError, isFetching: mockFetching };
+    return { data: mockData, error: mockError, fetchStatus: mockFetchStatus };
   },
-  useQueryClient: () => ({ getQueryData: mockGetQueryData }),
+  useQueryClient: () => ({ getQueryData: mockGetQueryData, getQueryState: mockGetQueryState }),
 }));
 jest.mock('../services/accounts', () => ({
   withAccount: (
@@ -85,10 +86,11 @@ let root: ReturnType<typeof createRoot>;
 beforeEach(() => {
   mockData = undefined;
   mockError = undefined;
-  mockFetching = false;
+  mockFetchStatus = 'idle';
   mockPlural.mockReset();
   mockSingle.mockReset();
   mockGetQueryData.mockReset().mockReturnValue(cached);
+  mockGetQueryState.mockReset();
   mockProvider.getQuestionAnswerSheets = mockPlural;
   mockProvider.getQuestionAnswerSheet = mockSingle;
   container = document.createElement('div');
@@ -149,12 +151,49 @@ it('forwards all regions, cached exam and cancellation to the plural provider me
   await render(student);
   expect(container.querySelector('[data-regions="3"]')).not.toBeNull();
 });
+it('仅传递当前账号、考试和科目下仍有效的详情供题图定位', async () => {
+  const detail = { subjectId: 'fictional-paper', subject: '虚构科目' };
+  const fresh = {
+    data: detail,
+    status: 'success',
+    fetchStatus: 'idle',
+    dataUpdatedAt: Date.now(),
+    isInvalidated: false,
+  };
+  mockPlural.mockResolvedValue([sheet]);
+  await render(student);
+  const signal = new AbortController().signal;
+  for (const state of [
+    fresh,
+    { ...fresh, isInvalidated: true },
+    { ...fresh, dataUpdatedAt: Date.now() - 60_000 },
+    { ...fresh, fetchStatus: 'fetching' },
+    { ...fresh, status: 'error' },
+  ]) {
+    mockGetQueryState.mockReturnValue(state);
+    await mockOptions.queryFn({ signal });
+    expect(mockPlural.mock.calls.at(-1)?.[5].cachedSubject).toBe(
+      state === fresh ? detail : undefined,
+    );
+  }
+  expect(mockGetQueryState).toHaveBeenCalledWith([
+    'account',
+    'fictional-account',
+    'fictional-revision',
+    'subject',
+    'fictional-exam',
+    'fictional-paper',
+    undefined,
+  ]);
+});
 it('重新核验本人作答时隐藏缓存图片，拒绝后显示错误', async () => {
   mockData = [sheet];
-  mockFetching = true;
-  await render(student);
-  expect(container.querySelector('[data-regions]')).toBeNull();
-  mockFetching = false;
+  for (const status of ['fetching', 'paused'] as const) {
+    mockFetchStatus = status;
+    await render(student);
+    expect(container.querySelector('[data-regions]')).toBeNull();
+  }
+  mockFetchStatus = 'idle';
   mockError = new Error('denied');
   await render(student);
   expect(container.querySelector('[data-regions]')).toBeNull();

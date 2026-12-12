@@ -13,17 +13,18 @@ const { runInNewContext } = jest.requireActual<{
 
 jest.mock('expo-crypto', () => ({
   randomUUID: () => 'fictional-guid',
-  CryptoDigestAlgorithm: { MD5: 'MD5' },
-  digestStringAsync: async (_algorithm: string, value: string) =>
+  CryptoDigestAlgorithm: { MD5: 'MD5', SHA256: 'SHA-256' },
+  digestStringAsync: jest.fn(async (algorithm: string, value: string) =>
     jest
       .requireActual<{
         createHash: (algorithm: string) => {
           update: (input: string) => { digest: (format: string) => string };
         };
       }>('node:crypto')
-      .createHash('md5')
+      .createHash(algorithm === 'SHA-256' ? 'sha256' : 'md5')
       .update(value)
       .digest('hex'),
+  ),
 }));
 // All identities, dates, scores and tokens here are invented fixtures.
 const www = 'https://www.zhixue.com';
@@ -424,6 +425,35 @@ it.each([
 ])('refuses unsafe route %s', (host) => {
   expect(() => zhixueOfficialHost(host)).toThrow();
 });
+it('loads modern modules alongside the exam route but blocks follow-up requests on an unsafe host', async () => {
+  const encoded = await examId();
+  const { provider, transport } = setup((url) => {
+    if (url.pathname.endsWith('/getHostByBusinessId'))
+      return { code: 200, data: { host: 'https://fictional.invalid/' } };
+    if (url.pathname.endsWith('/getModules'))
+      return { errorCode: 0, result: [{ code: 'completeReportMain_v2025' }] };
+  });
+  const original = transport.getMockImplementation()!;
+  let routing = false;
+  let concurrent = false;
+  transport.mockImplementation(async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith('/getHostByBusinessId')) {
+      routing = true;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      routing = false;
+    }
+    if (path.endsWith('/getModules')) concurrent = routing;
+    return original(input, init);
+  });
+  await expect(provider.getExamResult(session, encoded)).rejects.toMatchObject({
+    code: 'RESTRICTED',
+  });
+  expect(concurrent).toBe(true);
+  expect(
+    transport.mock.calls.map(([url]) => new URL(String(url)).pathname.split('/').pop()),
+  ).toEqual(['getUserInfo', 'getHostByBusinessId', 'getModules']);
+});
 it('shares only concurrent homepage checks and reuses the selected year between fresh identity checks', async () => {
   const { provider, transport } = setup((url) => {
     if (url.pathname.endsWith('/getUserExamList'))
@@ -638,6 +668,7 @@ it('uses only main report metadata for cold v25 sheets and parses whole scans in
   const encoded = await examId();
   let sheetDatas = multiRegionFixture.sheetDatas;
   let sheetImages = JSON.parse(multiRegionFixture.sheetImages) as string[];
+  const paperModules = ['completeReportMain_v2025', 'paperCheckSheet_v2025'];
   let switchStudentAfterMain = false;
   let switched = false;
   const { provider, transport } = setup((url) => {
@@ -646,7 +677,7 @@ it('uses only main report metadata for cold v25 sheets and parses whole scans in
     if (url.pathname.endsWith('/getModules')) {
       const codes =
         url.searchParams.get('tag') === 'ZXB_REPORT_PAPER_V25'
-          ? ['completeReportMain_v2025', 'paperCheckSheet_v2025']
+          ? paperModules
           : ['completeReportMain_v2025', 'examLevelTrend_v2025', 'examSubjectBalance_v2025'];
       return { errorCode: 0, result: codes.map((code) => ({ code })) };
     }
@@ -708,6 +739,13 @@ it('uses only main report metadata for cold v25 sheets and parses whole scans in
   transport.mockClear();
   await expect(
     provider.getQuestionAnswerSheets!(session, encoded, 'paper', '1'),
+  ).rejects.toMatchObject({ code: 'RESTRICTED' });
+  expect(paths()).toEqual(expectedPaths.slice(0, 8));
+
+  paperModules.push('topicAnswerSituation_v2025');
+  transport.mockClear();
+  await expect(
+    provider.getQuestionAnswerSheets!(session, encoded, 'paper', '1'),
   ).resolves.toHaveLength(3);
   expect(paths()).toEqual(expectedPaths);
 
@@ -759,6 +797,139 @@ it('loads every essay region through the web session and uses cached subject mem
   await expect(
     provider.getQuestionAnswerSheets!(session, encoded, 'paper', 'missing', cached),
   ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+});
+it('reuses only the verified legacy route and identical regions, always rechecking access and URLs', async () => {
+  let raw = { ...multiRegionFixture };
+  let denied = false;
+  const { provider, transport, encoded, cached } = await sheetSetup((url) => {
+    if (url.pathname.endsWith('/checksheet/'))
+      return denied ? { errorCode: 40219 } : { errorCode: 0, result: raw };
+  });
+  const detail = await provider.getSubjectDetail!(session, encoded, 'paper', cached);
+  const preview = (cachedSubject = detail, current = session, reportId?: string) =>
+    provider.getQuestionAnswerSheets!(current, encoded, 'paper', '1', cached, {
+      cachedSubject,
+      reportId,
+    });
+  const count = (path: string) =>
+    transport.mock.calls.filter(([url]) => new URL(String(url)).pathname.endsWith(path)).length;
+  const currentUrl = 'https://fictional-storage.example/current.png';
+  raw.sheetImages = JSON.stringify(['https://fictional-storage.example/first.png', currentUrl]);
+  detail.answerSheets![1].url = 'https://fictional.invalid/injected.png';
+  transport.mockClear();
+  const crypto = jest.requireMock<typeof import('expo-crypto')>('expo-crypto');
+  const digest = jest.mocked(crypto.digestStringAsync).mockClear();
+  const parse = jest.spyOn(JSON, 'parse');
+  try {
+    const pages = await preview();
+    expect(pages.map((sheet) => sheet.url)).toEqual([currentUrl, currentUrl, currentUrl]);
+    expect(digest).toHaveBeenCalledWith('SHA-256', expect.any(String));
+    expect(parse).not.toHaveBeenCalledWith(raw.sheetDatas);
+    expect(count('/getHostByBusinessId')).toBe(0);
+    expect(count('/checksheet/')).toBe(1);
+    expect(count('/getUserInfo')).toBe(2);
+    pages[0].region!.x = 1;
+    expect((await preview())[0].region!.x).toBeCloseTo(20 / 420);
+    raw.sheetDatas = raw.sheetDatas.replace('"left":20', '"left":25');
+    expect((await preview())[0].region!.x).toBeCloseTo(25 / 420);
+    expect(parse).toHaveBeenCalledWith(raw.sheetDatas);
+  } finally {
+    parse.mockRestore();
+    digest.mockClear();
+  }
+  raw = { ...multiRegionFixture, showSingleTopicScore: false };
+  await expect(preview()).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  denied = true;
+  await expect(preview()).rejects.toMatchObject({ code: 'RESTRICTED' });
+  expect(count('/getHostByBusinessId')).toBe(0);
+  await expect(preview({ ...detail })).rejects.toMatchObject({ code: 'RESTRICTED' });
+  const other = { ...session, accessToken: 'fictional-session-2' };
+  await expect(preview(detail, other)).rejects.toMatchObject({ code: 'RESTRICTED' });
+  await expect(preview(detail, session, 'other')).rejects.toMatchObject({ code: 'RESTRICTED' });
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_001);
+  try {
+    await expect(preview()).rejects.toMatchObject({ code: 'RESTRICTED' });
+  } finally {
+    clock.mockRestore();
+  }
+  expect(count('/getHostByBusinessId')).toBe(4);
+});
+it('rechecks modern permissions, modules, student and sheet even when the region index is fresh', async () => {
+  let allow = true;
+  let active = true;
+  let switched = false;
+  let changeOnRead = false;
+  const { provider, transport, encoded, cached } = await sheetSetup((url) => {
+    const path = url.pathname;
+    if (path.endsWith('/getUserInfo') && switched)
+      return { errorCode: 0, result: { ...user, curChildId: 'fictional-other' } };
+    if (path.endsWith('/getModules')) {
+      const modules = ['completeReportMain_v2025', 'topicAnswerSituation_v2025'];
+      if (active) modules.push('paperCheckSheet_v2025');
+      return { errorCode: 0, result: modules.map((code) => ({ code })) };
+    }
+    if (path.endsWith('/queryModuleIndicatorPermission'))
+      return { errorCode: 0, result: { showScoreFlag: allow, showLevelFlag: true } };
+    if (path.endsWith('/getReportMain'))
+      return {
+        errorCode: 0,
+        result: {
+          paperList: [
+            {
+              paperId: 'paper',
+              subjectName: '虚构语文',
+              setLevel: true,
+              showDownloadOriginalPaper: true,
+              showKnowledge: false,
+            },
+          ],
+        },
+      };
+    if (path.endsWith('/getAnswerInfo'))
+      return { errorCode: 0, result: { answerInfoDTOList: [{ topicNumber: 1, dispTitle: '1' }] } };
+    if (path.endsWith('/getCheckSheet')) {
+      switched = changeOnRead;
+      return {
+        errorCode: 0,
+        result: {
+          ...multiRegionFixture,
+          sheetImages: JSON.parse(multiRegionFixture.sheetImages),
+          showSingleCorrectTag: true,
+        },
+      };
+    }
+  });
+  const cachedSubject = await provider.getSubjectDetail!(session, encoded, 'paper', cached);
+  const preview = () =>
+    provider.getQuestionAnswerSheets!(session, encoded, 'paper', '1', cached, { cachedSubject });
+  transport.mockClear();
+  const parse = jest.spyOn(JSON, 'parse');
+  try {
+    await expect(preview()).resolves.toHaveLength(3);
+    expect(parse).not.toHaveBeenCalledWith(multiRegionFixture.sheetDatas);
+  } finally {
+    parse.mockRestore();
+  }
+  expect(
+    transport.mock.calls.map(([url]) => new URL(String(url)).pathname.split('/').pop()),
+  ).toEqual([
+    'getUserInfo',
+    'queryModuleIndicatorPermission',
+    'getModules',
+    'getCheckSheet',
+    'getUserInfo',
+  ]);
+  allow = false;
+  await expect(preview()).rejects.toMatchObject({ code: 'RESTRICTED' });
+  await expect(
+    provider.getQuestionAnswerSheets!(session, encoded, 'paper', '1', cached),
+  ).rejects.toMatchObject({ code: 'RESTRICTED' });
+  allow = true;
+  active = false;
+  await expect(preview()).rejects.toMatchObject({ code: 'RESTRICTED' });
+  active = true;
+  changeOnRead = true;
+  await expect(preview()).rejects.toMatchObject({ code: 'RESTRICTED' });
 });
 it('does not expose question regions when the current student changes during checksheet retrieval', async () => {
   let changed = false;

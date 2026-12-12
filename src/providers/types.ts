@@ -32,6 +32,8 @@ export interface ProviderRequestOptions {
   deferExtras?: boolean;
   /** 平台报告选择器中的报告 ID；缺省使用官方第一条报告。 */
   reportId?: string;
+  /** 仅供逐题作答定位复用近期解析结果，平台仍须核对当前身份、权限与图源。 */
+  cachedSubject?: SubjectDetail;
 }
 export interface PasswordLoginMethod {
   id: string;

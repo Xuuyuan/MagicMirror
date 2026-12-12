@@ -6,6 +6,7 @@ import {
   type AuthSession,
   type ExamResult,
   type SheetArchiveState,
+  type SubjectDetail,
   type SubjectScore,
 } from '../domain/models';
 import { debugModeEnabled, diagnosticEndpoint, recordDiagnostic } from '../services/diagnostics';
@@ -22,13 +23,16 @@ import {
 } from './codec';
 import { zhixueLoginScript } from './zhixue-login';
 import {
+  indexedQuestionSheets,
   zhixueQuestionAnswers,
   zhixueQuestionSheets,
   zhixueQuestions,
   zhixueSheets,
+  type ZhixueQuestionIndex,
 } from './zhixue-checksheet';
 import { zhixueReportSections } from './zhixue-report';
 import {
+  examReportModules,
   resolveReportPlan,
   parseReportPlan,
   paperReportPlan,
@@ -148,6 +152,43 @@ type Year = z.infer<typeof yearSchema>;
 type Cursor = { pageIndex: number; actualPosition: number; ended?: boolean };
 type ExamRoute = () => Promise<string>;
 
+interface QuestionSource {
+  owner: string;
+  examId: string;
+  subjectId: string;
+  reportId?: string;
+  host?: string;
+  expiresAt: number;
+  pages: number;
+  index: ZhixueQuestionIndex;
+  fingerprint: Promise<string | undefined>;
+}
+
+const templateSchema = z.object({
+  showSingleTopicScore: z.literal(true),
+  examType: z.string().optional(),
+  sheetDatas: z.string(),
+  cutBlockDetail: z.string().nullish(),
+  showSingleCorrectTag: z.boolean().optional(),
+  answerSheetLocation: z.string().optional(),
+});
+
+// 不保留原始答题记录。只复用相同模板及选题记录，图像和开放状态仍取本次响应。
+async function questionFingerprint(raw: unknown, modern: boolean) {
+  const parsed = templateSchema.safeParse(raw);
+  if (!parsed.success || parsed.data.examType === 'homework_no_scoring') return;
+  const { sheetDatas, cutBlockDetail, showSingleCorrectTag } = parsed.data;
+  if (modern && showSingleCorrectTag === undefined) return;
+  try {
+    return await Crypto.digestStringAsync(
+      Crypto.CryptoDigestAlgorithm.SHA256,
+      `${sheetDatas.length}:${sheetDatas}${cutBlockDetail ?? ''}`,
+    );
+  } catch {
+    return undefined;
+  }
+}
+
 function parse<T>(schema: z.ZodType<T>, value: unknown, label: string): T {
   return parseValidated(schema, value, `智学网${label}格式已变化，请稍后重试`);
 }
@@ -205,6 +246,7 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
   const homeChecks = createSharedRead<void>();
   const yearReads = createSharedRead<Year[]>();
   const yearCache = new Map<string, { values: Year[]; expiresAt: number }>();
+  const questionSources = new WeakMap<SubjectDetail, QuestionSource>();
   async function request(
     host: string,
     path: string,
@@ -470,12 +512,21 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
     options?: ProviderRequestOptions,
     route?: ExamRoute,
   ) {
-    const host = await (route?.() ?? examHost(session, exam.examId, options));
     const modern = modernRequest(session, options);
+    // 新版模块使用固定官方域名；其余请求仍须等考试路由通过白名单校验。
+    const [routing, modules] = await Promise.allSettled([
+      route?.() ?? examHost(session, exam.examId, options),
+      examReportModules(modern, exam.examId),
+    ]);
+    throwIfAborted(options?.signal);
+    if (routing.status === 'rejected') throw routing.reason;
+    if (modules.status === 'rejected') throw modules.reason;
+    const host = routing.value;
     const plan = await resolveReportPlan(
       modern,
       (path, params) => request(host, path, session.accessToken, params, options),
       exam.examId,
+      modules.value,
     );
     const main = parse(
       resultSchema,
@@ -587,6 +638,7 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
       subject?: SubjectScore;
       prepared?: Extract<ZhixueReportPlan, { version: 'v25' }>;
       route?: ExamRoute;
+      forQuestion?: boolean;
     } = {},
   ) {
     const { subject, prepared, route } = hints;
@@ -596,7 +648,10 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
         prepared ?? (await paperReportPlan(modernRequest(session, options), plan, exam.examId));
       if (
         !config.modules.includes('paperCheckSheet_v2025') ||
-        !readControls(subject?.providerContext).showDownloadOriginalPaper
+        !readControls(subject?.providerContext).showDownloadOriginalPaper ||
+        (hints.forQuestion &&
+          (!config.permissions.showScoreFlag ||
+            !config.modules.includes('topicAnswerSituation_v2025')))
       )
         throw new ProviderError('RESTRICTED', '智学网未开放本场考试的答题图像');
       const raw = await modernRequest(session, options)('paper/getCheckSheet', {
@@ -622,7 +677,7 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
     );
     await verify(session, options);
     throwIfAborted(options?.signal);
-    return { raw, version: 'legacy' as const };
+    return { raw, version: 'legacy' as const, host };
   }
   function archiveRequest(
     session: AuthSession,
@@ -965,6 +1020,30 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
         grade: subject.grade,
         providerContext: subject.providerContext,
       };
+      let source: QuestionSource | undefined;
+      function readQuestions(raw: unknown, normalized: unknown, host?: string) {
+        const index: ZhixueQuestionIndex = new Map();
+        const parsed = zhixueQuestions(normalized, subject, index);
+        if (index.size && parsed.answerSheets?.length) {
+          source = {
+            owner: homeKey(session),
+            examId,
+            subjectId,
+            reportId: options?.reportId,
+            host,
+            expiresAt: Date.now() + 60_000,
+            pages: parsed.answerSheets.length,
+            index,
+            fingerprint: questionFingerprint(raw, !host),
+          };
+        }
+        return parsed;
+      }
+      function finish(result: SubjectDetail) {
+        throwIfAborted(options?.signal);
+        if (source && result.answerSheets?.length) questionSources.set(result, source);
+        return result;
+      }
       const plan = subjectPlan(subject);
       if (plan?.version === 'v25') {
         const req = modernRequest(session, options);
@@ -1005,7 +1084,7 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
                   prepared: config,
                 });
                 const sheetRaw = normalizeV25Sheet(raw);
-                const parsed = zhixueQuestions(sheetRaw, subject);
+                const parsed = readQuestions(raw, sheetRaw);
                 sheetQuestions = parsed.questions;
                 correctAnswers = v25ObjectAnswers(sheetRaw);
                 answerSheets = parsed.answerSheets;
@@ -1064,7 +1143,7 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
         if (sections.status === 'rejected') throw sections.reason;
         const reportSections = sections.value;
         await verify(session, options);
-        return {
+        return finish({
           ...visibleDetail,
           ...questions,
           ...(answerSheets ? { answerSheets } : {}),
@@ -1080,18 +1159,17 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
                 ],
               }
             : {}),
-        };
+        });
       }
       const complete = async (parsed: ReturnType<typeof zhixueQuestions>) => {
         const reportSections = await reports(session, exam, options, route, subject);
         await verify(session, options);
-        throwIfAborted(options?.signal);
-        return { ...detail, ...parsed, reportSections };
+        return finish({ ...detail, ...parsed, reportSections });
       };
       let parsed: ReturnType<typeof zhixueQuestions>;
       try {
-        const { raw } = await checksheet(session, exam, subjectId, options, { route });
-        parsed = zhixueQuestions(raw, subject);
+        const { raw, host } = await checksheet(session, exam, subjectId, options, { route });
+        parsed = readQuestions(raw, raw, host);
       } catch (error) {
         if (error instanceof StudentChangedError) throw error;
         if (!(error instanceof ProviderError) || !['NOT_FOUND', 'RESTRICTED'].includes(error.code))
@@ -1176,10 +1254,33 @@ export function createZhixueProvider(transport: FetchTransport = fetch): ScorePr
         cachedResult,
         options,
       );
+      const cached = options?.cachedSubject && questionSources.get(options.cachedSubject);
+      const source =
+        cached &&
+        cached.expiresAt > Date.now() &&
+        cached.owner === homeKey(session) &&
+        cached.examId === examId &&
+        cached.subjectId === subjectId &&
+        cached.reportId === options?.reportId &&
+        cached.index.has(questionId)
+          ? cached
+          : undefined;
+      // 旧协议的开放状态仅由 checksheet 返回。两版都实时取图并保留读取前后的学生核验。
+      const host = cachedResult?.examId === examId && source?.host;
       const { raw, version } = await checksheet(session, exam, subjectId, options, {
         subject,
-        route,
+        route: host ? async () => host : route,
+        forQuestion: true,
       });
+      if (source && !!source.host === (version === 'legacy')) {
+        const fingerprint = await source.fingerprint;
+        if (fingerprint && fingerprint === (await questionFingerprint(raw, version === 'v25'))) {
+          throwIfAborted(options?.signal);
+          const images = zhixueSheets(raw, subjectId, subject.subject, version);
+          if (images.length === source.pages)
+            return indexedQuestionSheets(source.index, images, questionId);
+        }
+      }
       const sheets = zhixueQuestionSheets(
         version === 'v25' ? normalizeV25Sheet(raw) : raw,
         subjectId,

@@ -6,6 +6,7 @@ import {
   type AnswerSheet,
   type ExamResult,
   type QuestionScore,
+  type SubjectDetail,
 } from './domain/models';
 import type { QuestionImageKind } from './question-score-groups';
 import { httpImageUrl, scopedImageHeaders } from './domain/image-uri';
@@ -73,13 +74,23 @@ export function QuestionImagePreview({
               const cached = queryClient.getQueryData<ExamResult>(
                 accountQueryKeys.result(accountId, revision, examId, reportId),
               );
+              const detail = queryClient.getQueryState<SubjectDetail>(
+                accountQueryKeys.subject(accountId, revision, examId, subjectId, reportId),
+              );
+              const cachedSubject =
+                detail?.status === 'success' &&
+                detail.fetchStatus === 'idle' &&
+                !detail.isInvalidated &&
+                Date.now() - detail.dataUpdatedAt < 60_000
+                  ? detail.data
+                  : undefined;
               const sheets = await provider.getQuestionAnswerSheets(
                 session,
                 examId,
                 subjectId,
                 question.id,
                 cached,
-                { signal: requestSignal, reportId },
+                { signal: requestSignal, reportId, cachedSubject },
               );
               if (!sheets.length) throw new ProviderError('NOT_FOUND', '平台未提供此题作答区域');
               return sheets;
@@ -117,10 +128,12 @@ export function QuestionImagePreview({
       ];
     },
   });
-  if (!selection) return null;
+  if (!selection || !revision) return null;
   // 重新打开本人作答时等待本次核验，避免在权限错误前短暂显示上次的图。
   const sheets =
-    query.error || (selection.kind === 'student' && query.isFetching) ? undefined : query.data;
+    query.error || (selection.kind === 'student' && query.fetchStatus !== 'idle')
+      ? undefined
+      : query.data;
   const archived = archiveFailure?.selection === selection && archiveFailure.sheets === sheets;
   function dismissPreview() {
     setArchiveFailure(undefined);

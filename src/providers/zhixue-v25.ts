@@ -29,14 +29,9 @@ const parse = <T>(schema: z.ZodType<T>, raw: unknown): T =>
   parseValidated(schema, raw, '智学网报告格式已变化，请重试');
 export const parseReportPlan = (raw: unknown) => parse(planSchema, raw);
 
-export async function resolveReportPlan(
-  modern: ReportRequest,
-  legacy: ReportRequest,
-  examId: string,
-): Promise<ZhixueReportPlan> {
-  let modules: string[];
+export async function examReportModules(modern: ReportRequest, examId: string) {
   try {
-    modules = parse(
+    return parse(
       modulesSchema,
       await modern('common/getModules', {
         examId,
@@ -46,8 +41,17 @@ export async function resolveReportPlan(
     ).map((m) => m.code);
   } catch (error) {
     if (!(error instanceof ProviderError) || error.code !== 'UNSUPPORTED') throw error;
-    modules = [];
+    return [];
   }
+}
+
+export async function resolveReportPlan(
+  modern: ReportRequest,
+  legacy: ReportRequest,
+  examId: string,
+  preparedModules?: string[],
+): Promise<ZhixueReportPlan> {
+  let modules = preparedModules ?? (await examReportModules(modern, examId));
   if (modules.some((code) => code.endsWith('_v2025'))) {
     const permissions = parse(
       permissionSchema,
