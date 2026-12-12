@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { IconButton, Text, useTheme } from 'react-native-paper';
 import type { ReportSection } from './domain/models';
@@ -203,7 +203,7 @@ export function ReportSectionBody({
   );
 }
 
-function Section({ section }: { section: ReportSection }) {
+const Section = memo(function Section({ section }: { section: ReportSection }) {
   const [expanded, setExpanded] = useState(false);
   const hasDetails =
     !!section.items?.length ||
@@ -240,7 +240,7 @@ function Section({ section }: { section: ReportSection }) {
       <ReportSectionBody section={section} expanded={expanded} />
     </Card>
   );
-}
+});
 
 export function ReportSections({ sections }: { sections?: ReportSection[] }) {
   return (

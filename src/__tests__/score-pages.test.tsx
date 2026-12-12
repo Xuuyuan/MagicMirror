@@ -1084,6 +1084,55 @@ it('分布先显示十题，显示全部后可恢复；收起再展开也恢复�
   }
 });
 
+it('长分布逐帧追加题目，恢复预览后不再追加', async () => {
+  const frames = new Map<number, FrameRequestCallback>();
+  let id = 0;
+  const schedule = jest.spyOn(window, 'requestAnimationFrame').mockImplementation((fn) => {
+    frames.set(++id, fn);
+    return id;
+  });
+  const cancel = jest.spyOn(window, 'cancelAnimationFrame').mockImplementation((key) => {
+    if (key != null) frames.delete(key);
+  });
+  mockSubject.reportSections = [
+    distributionSection(
+      Array.from({ length: 45 }, (_, index) => ({
+        th: String(index + 1),
+        distri: [
+          { key: 'A', value: '25' },
+          { key: 'B', value: '75' },
+        ],
+      })),
+    )!,
+  ];
+  try {
+    await act(async () => root.render(<Subject />));
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[aria-label="展开选项分布"]')!.click(),
+    );
+    const click = async (label: string) =>
+      act(async () =>
+        Array.from(container.querySelectorAll('button'))
+          .find((b) => b.textContent === label)!
+          .click(),
+      );
+    await click('显示全部 45 题');
+    expect(container.textContent).toContain('第 20 题');
+    expect(container.textContent).not.toContain('第 21 题');
+    await act(async () => {
+      frames.get(id)!(0);
+    });
+    expect(container.textContent).toContain('第 30 题');
+    await click('仅显示前 10 题');
+    expect(frames.has(id)).toBe(false);
+    expect(container.textContent).not.toContain('第 11 题');
+  } finally {
+    delete mockSubject.reportSections;
+    schedule.mockRestore();
+    cancel.mockRestore();
+  }
+});
+
 it('得分区间分布隐藏 0% 区间，剔除全零题，并在展开收起时复用筛选结果', async () => {
   mockSubject.reportSections = [
     distributionSection([

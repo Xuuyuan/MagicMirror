@@ -1,12 +1,18 @@
 import { useQuery } from '@tanstack/react-query';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { List, Text } from 'react-native-paper';
 import { InlineSelect } from '@/src/inline-select';
 import { useAccounts } from '@/src/accounts-context';
 import { CollapsibleCard, ScoreRing, StatusBanner, useBentoTheme } from '@/src/bento';
-import type { DefeatRate, Ranking, SubjectScore, SubjectStatistic } from '@/src/domain/models';
+import type {
+  DefeatRate,
+  ExamReport,
+  Ranking,
+  SubjectScore,
+  SubjectStatistic,
+} from '@/src/domain/models';
 import { GradeBadge } from '@/src/grade-badge';
 import { ReportSections } from '@/src/report-sections';
 import { isNetworkError } from '@/src/services/errors';
@@ -425,6 +431,34 @@ function SubjectCard({
   );
 }
 
+function ReportPicker({
+  reports,
+  selected,
+  onChange,
+}: {
+  reports: ExamReport[];
+  selected?: ExamReport;
+  onChange: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const options = useMemo(
+    () => reports.map((report) => ({ value: report.id, label: report.name })),
+    [reports],
+  );
+  return (
+    <InlineSelect
+      label={selected?.name ?? '选择报告'}
+      value={selected?.id}
+      options={options}
+      open={open}
+      onOpenChange={setOpen}
+      onSelect={(id) => {
+        if (id !== selected?.id) onChange(id);
+      }}
+    />
+  );
+}
+
 export default function Result() {
   const tokens = useBentoTheme();
   const { accountId, examId, examName } = useLocalSearchParams<{
@@ -440,7 +474,6 @@ export default function Result() {
   const dismissedNotices = useAppStore((state) => state.dismissedNotices);
   const dismissNotice = useAppStore((state) => state.dismissNotice);
   const [reportId, setReportId] = useState<string>();
-  const [reportMenuVisible, setReportMenuVisible] = useState(false);
   const query = useQuery(examResultQueryOptions(accountId, revision, examId, reportId));
   if (query.isPending)
     return (
@@ -516,15 +549,10 @@ export default function Result() {
           {result.reports && result.reports.length > 1 ? (
             <View style={{ gap: 8 }}>
               <Text variant="labelLarge">报告</Text>
-              <InlineSelect
-                label={selectedReport?.name ?? '选择报告'}
-                value={selectedReport?.id}
-                options={result.reports.map((report) => ({ value: report.id, label: report.name }))}
-                open={reportMenuVisible}
-                onOpenChange={setReportMenuVisible}
-                onSelect={(nextReportId) => {
-                  if (nextReportId !== selectedReport?.id) setReportId(nextReportId);
-                }}
+              <ReportPicker
+                reports={result.reports}
+                selected={selectedReport}
+                onChange={setReportId}
               />
             </View>
           ) : null}
