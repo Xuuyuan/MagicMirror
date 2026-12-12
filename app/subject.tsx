@@ -252,6 +252,7 @@ function MarkedSheetSection({
   subjectId,
   reportId,
   emptyText,
+  renderHeader,
   onPress,
   onLongPress,
 }: {
@@ -261,6 +262,7 @@ function MarkedSheetSection({
   subjectId: string;
   reportId?: string;
   emptyText?: string;
+  renderHeader: (notice: ReactNode) => ReactNode;
   onPress: (sheets: AnswerSheet[], index: number) => void;
   onLongPress: (sheet: AnswerSheet) => void;
 }) {
@@ -280,32 +282,41 @@ function MarkedSheetSection({
       reportId,
     ),
   );
-  if (isPending) return null;
-  if (!sheets?.length) {
-    if (error)
-      return (
-        <View style={{ gap: 8 }}>
-          <Text>答题卡加载失败。</Text>
-          <Button compact onPress={() => void refetch()}>
-            重试
-          </Button>
-        </View>
-      );
-    return emptyText ? <Text>{emptyText}</Text> : null;
-  }
-  return (
+  const pages = error ? [] : (sheets ?? []);
+  const notice = isPending ? null : pages.length ? (
+    <Text>平台未提供逐题得分，可查看带分数标注的答题卡（双击放大）：</Text>
+  ) : error ? (
     <View style={{ gap: 8 }}>
-      <Text>平台未提供逐题得分，可查看带分数标注的答题卡（双击放大）：</Text>
-      {sheets.map((sheet, index) => (
-        <Pressable
-          key={`${sheet.subject}-${sheet.url}`}
-          onPress={() => onPress(sheets, index)}
-          onLongPress={() => onLongPress(sheet)}
-        >
-          <AdaptiveSheetImage sheet={sheet} cacheAccountId={cacheAccountId} />
-        </Pressable>
-      ))}
+      <Text>答题卡加载失败。</Text>
+      <Button compact onPress={() => void refetch()}>
+        重试
+      </Button>
     </View>
+  ) : emptyText ? (
+    <Text>{emptyText}</Text>
+  ) : null;
+  return (
+    <FlatList
+      data={pages}
+      initialNumToRender={3}
+      maxToRenderPerBatch={3}
+      windowSize={5}
+      contentContainerStyle={{ padding: 16, paddingBottom: 24, gap: 8 }}
+      keyExtractor={(sheet, index) => `${sheet.subject}-${sheet.url}-${index}`}
+      ListHeaderComponent={<View style={{ gap: 12 }}>{renderHeader(notice)}</View>}
+      renderItem={({ item: sheet, index }) => (
+        <Card>
+          <Pressable
+            accessibilityRole="imagebutton"
+            accessibilityLabel={`双击放大第 ${index + 1} 页带分数标注的答题卡`}
+            onPress={() => onPress(pages, index)}
+            onLongPress={() => onLongPress(sheet)}
+          >
+            <AdaptiveSheetImage sheet={sheet} cacheAccountId={cacheAccountId} />
+          </Pressable>
+        </Card>
+      )}
+    />
   );
 }
 
@@ -647,7 +658,11 @@ export default function Subject() {
   ];
 
   const virtual = activeTab === 'questions' && allQuestions.length > 24;
-  const content = (
+  const markedSheets =
+    activeTab === 'questions' &&
+    !detail.questions?.length &&
+    !!provider?.getWatermarkedAnswerSheets;
+  const renderContent = (markedNotice?: ReactNode) => (
     <>
       {query.error && (
         <StatusBanner
@@ -746,17 +761,8 @@ export default function Subject() {
             />
           )}
           {!detail.questions?.length ? (
-            provider?.getWatermarkedAnswerSheets ? (
-              <MarkedSheetSection
-                cacheAccountId={accountId}
-                revision={revision}
-                examId={examId}
-                subjectId={subjectId}
-                reportId={reportId}
-                emptyText={answerDetailsEmptyText}
-                onPress={(sheets, index) => handleSheetPress({ sheets, index, kind: '答题卡' })}
-                onLongPress={setActions}
-              />
+            markedSheets ? (
+              markedNotice
             ) : answerDetailsEmptyText ? (
               <Text>{answerDetailsEmptyText}</Text>
             ) : null
@@ -793,19 +799,31 @@ export default function Subject() {
           hasPapers={hasPapers}
           sheetKind={sheetKind}
           onChangeKind={setSheetKind}
-          header={content}
+          header={renderContent()}
+          onLongPress={setActions}
+        />
+      ) : markedSheets && expanded ? (
+        <MarkedSheetSection
+          cacheAccountId={accountId}
+          revision={revision}
+          examId={examId}
+          subjectId={subjectId}
+          reportId={reportId}
+          emptyText={answerDetailsEmptyText}
+          renderHeader={renderContent}
+          onPress={(sheets, index) => handleSheetPress({ sheets, index, kind: '答题卡' })}
           onLongPress={setActions}
         />
       ) : virtual ? (
         <QuestionScoreGroups
-          header={<View style={{ gap: 12 }}>{content}</View>}
+          header={<View style={{ gap: 12 }}>{renderContent()}</View>}
           collapsed={!expanded}
           questions={questions}
           summaries={detail.questionScoreSummaries}
           onViewImage={openQuestionImage}
         />
       ) : (
-        <Body>{content}</Body>
+        <Body>{renderContent()}</Body>
       )}
       <QuestionImagePreview
         selection={questionImage}

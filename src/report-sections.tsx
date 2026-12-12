@@ -159,52 +159,56 @@ export function ReportSectionBody({
         </View>
       )}
       {section.notesPosition === 'before-items' && noteContent}
-      {expanded &&
-        section.items?.map((item, i) => (
-          <View
-            key={`${item.label}-${i}`}
-            style={{
-              gap: 6,
-              paddingVertical: 8,
-              borderBottomWidth: 0.5,
-              borderBottomColor: theme.colors.outlineVariant,
-            }}
-          >
-            <Text variant="titleSmall">{item.label}</Text>
-            {section.itemGroups ? (
-              section.itemGroups
-                .filter((group) =>
-                  group.columns.some((column) => item.values[column.key] !== undefined),
-                )
-                .map((group) => (
-                  <View
-                    key={group.label}
-                    accessibilityLabel={`${item.label} ${group.label}`}
-                    style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}
-                  >
-                    <Text variant="labelMedium" style={{ width: 32 }}>
-                      {group.label}
-                    </Text>
-                    {group.columns.map((column) => (
-                      <View key={column.key} style={{ flex: 1, minWidth: 0, gap: 4 }}>
-                        <Text variant="labelSmall">{column.label}</Text>
-                        <Text variant="bodyMedium">{item.values[column.key] ?? '—'}</Text>
-                      </View>
-                    ))}
-                  </View>
-                ))
-            ) : (
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                {Object.entries(item.values).map(([label, value]) => (
-                  <View key={label} style={{ minWidth: 120, flexGrow: 1, flexBasis: '45%' }}>
-                    <Text variant="labelSmall">{label}</Text>
-                    <Text variant="bodyMedium">{value}</Text>
-                  </View>
-                ))}
-              </View>
-            )}
-          </View>
-        ))}
+      {expanded && section.items && (
+        <ProgressiveRows
+          items={section.items}
+          renderItem={(item, i) => (
+            <View
+              key={`${item.label}-${i}`}
+              style={{
+                gap: 6,
+                paddingVertical: 8,
+                borderBottomWidth: 0.5,
+                borderBottomColor: theme.colors.outlineVariant,
+              }}
+            >
+              <Text variant="titleSmall">{item.label}</Text>
+              {section.itemGroups ? (
+                section.itemGroups
+                  .filter((group) =>
+                    group.columns.some((column) => item.values[column.key] !== undefined),
+                  )
+                  .map((group) => (
+                    <View
+                      key={group.label}
+                      accessibilityLabel={`${item.label} ${group.label}`}
+                      style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}
+                    >
+                      <Text variant="labelMedium" style={{ width: 32 }}>
+                        {group.label}
+                      </Text>
+                      {group.columns.map((column) => (
+                        <View key={column.key} style={{ flex: 1, minWidth: 0, gap: 4 }}>
+                          <Text variant="labelSmall">{column.label}</Text>
+                          <Text variant="bodyMedium">{item.values[column.key] ?? '—'}</Text>
+                        </View>
+                      ))}
+                    </View>
+                  ))
+              ) : (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                  {Object.entries(item.values).map(([label, value]) => (
+                    <View key={label} style={{ minWidth: 120, flexGrow: 1, flexBasis: '45%' }}>
+                      <Text variant="labelSmall">{label}</Text>
+                      <Text variant="bodyMedium">{value}</Text>
+                    </View>
+                  ))}
+                </View>
+              )}
+            </View>
+          )}
+        />
+      )}
       {expanded && section.comparisons && (
         <ProgressiveRows
           items={section.comparisons}

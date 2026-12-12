@@ -1,10 +1,9 @@
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { Button, IconButton, Text, useTheme } from 'react-native-paper';
 import type { DistributionGroup } from './domain/models';
 import { bentoTokens, tabularNumStyle } from './theme';
-
-const previewCount = 10;
+import { ProgressiveRows, RowBatch, rowBatchSize } from './progressive-rows';
 
 type Bins = DistributionGroup['questions'][number]['bins'];
 
@@ -116,7 +115,6 @@ const DistributionRow = memo(function DistributionRow({
 function Group({ group }: { group: DistributionGroup }) {
   const [expanded, setExpanded] = useState(false);
   const [showAll, setShowAll] = useState(false);
-  const [limit, setLimit] = useState(previewCount);
   // 隐藏区间后无行可显示的题目整题略过，题数与「显示全部」都以剩余题目为准。
   const available = useMemo(
     () =>
@@ -127,17 +125,19 @@ function Group({ group }: { group: DistributionGroup }) {
         : group.questions,
     [group.layout, group.questions],
   );
-  // 首批同步展开，余下每帧追加十题；折叠或离开页面时取消排队的更新。
-  useEffect(() => {
-    if (!showAll || limit >= available.length) return;
-    const frame = requestAnimationFrame(() => setLimit((count) => count + previewCount));
-    return () => cancelAnimationFrame(frame);
-  }, [showAll, limit, available.length]);
-  const questions = available.slice(0, limit);
+  const renderQuestion = useCallback(
+    (question: DistributionGroup['questions'][number], index: number) => (
+      <DistributionRow
+        key={`${question.label}-${index}`}
+        question={question}
+        layout={group.layout}
+      />
+    ),
+    [group.layout],
+  );
   const toggle = () => {
     setExpanded((value) => !value);
     setShowAll(false);
-    setLimit(previewCount);
   };
   return (
     <View style={{ gap: 8 }}>
@@ -157,22 +157,13 @@ function Group({ group }: { group: DistributionGroup }) {
       </View>
       {expanded && (
         <>
-          {questions.map((question, index) => (
-            <DistributionRow
-              key={`${question.label}-${index}`}
-              question={question}
-              layout={group.layout}
-            />
-          ))}
-          {available.length > previewCount && (
-            <Button
-              compact
-              onPress={() => {
-                setLimit(showAll ? previewCount : previewCount * 2);
-                setShowAll(!showAll);
-              }}
-            >
-              {showAll ? '仅显示前 10 题' : `显示全部 ${available.length} 题`}
+          <RowBatch items={available} renderItem={renderQuestion} />
+          {showAll && (
+            <ProgressiveRows items={available} start={rowBatchSize} renderItem={renderQuestion} />
+          )}
+          {available.length > rowBatchSize && (
+            <Button compact onPress={() => setShowAll((value) => !value)}>
+              {showAll ? `仅显示前 ${rowBatchSize} 题` : `显示全部 ${available.length} 题`}
             </Button>
           )}
         </>

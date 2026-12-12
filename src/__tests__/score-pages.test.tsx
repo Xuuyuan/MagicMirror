@@ -6,6 +6,7 @@ import Result from '../../app/result';
 import { ExamMeta } from '../../app/(tabs)/index';
 import Subject from '../../app/subject';
 import { QuestionImagePreview } from '../question-image-preview';
+import { ProgressiveRows } from '../progressive-rows';
 import type { AnswerSheet, ExamResult, SubjectDetail, SubjectStatistic } from '../domain/models';
 import { distributionSection, essaySection } from '../providers/septnet-report';
 import {
@@ -182,15 +183,22 @@ jest.mock('react-native', () => ({
   Pressable: ({
     children,
     onPress,
+    onLongPress,
     disabled,
     accessibilityLabel,
   }: {
     children: ReactNode;
     onPress?: () => void;
+    onLongPress?: () => void;
     disabled?: boolean;
     accessibilityLabel?: string;
   }) => (
-    <button onClick={onPress} disabled={disabled} aria-label={accessibilityLabel}>
+    <button
+      onClick={onPress}
+      onContextMenu={onLongPress}
+      disabled={disabled}
+      aria-label={accessibilityLabel}
+    >
       {children}
     </button>
   ),
@@ -380,7 +388,7 @@ jest.mock('../bento', () => ({
 }));
 jest.mock('../ui', () => ({
   Screen: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  Body: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  Body: ({ children }: { children: ReactNode }) => <div data-testid="body">{children}</div>,
   Card: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   Badge: ({ label }: { label: string }) => <span data-testid="badge">{label}</span>,
   showToast: jest.fn(),
@@ -403,23 +411,37 @@ jest.mock('../ui', () => ({
   useDoubleTap: (callback: unknown) => callback,
 }));
 jest.mock('../sheet-image', () => ({
-  AdaptiveSheetImage: ({ onError }: { onError?: (message: string) => void }) =>
+  AdaptiveSheetImage: ({
+    sheet,
+    onError,
+  }: {
+    sheet: AnswerSheet;
+    onError?: (message: string) => void;
+  }) =>
     onError ? (
       <img
         alt=""
         data-testid="answer-thumbnail"
         onError={() => onError(mockArchivedSheetMessage)}
       />
+    ) : sheet.watermarked ? (
+      <img alt="" data-testid="marked-thumbnail" />
     ) : null,
   SheetViewerModal: ({
     sheets,
+    initialIndex,
     onImageError,
   }: {
     sheets?: AnswerSheet[];
+    initialIndex?: number;
     onImageError?: (message: string) => void;
   }) =>
     sheets?.length && onImageError ? (
       <button onClick={() => onImageError(mockArchivedSheetMessage)}>预览图归档</button>
+    ) : sheets?.length ? (
+      <span data-testid="preview">
+        {initialIndex! + 1} / {sheets.length}
+      </span>
     ) : null,
 }));
 const mockArchiveNotice = jest.fn();
@@ -429,7 +451,10 @@ jest.mock('../sheet-archive', () => ({
     return <span>{mockArchivedSheetColdMessage}</span>;
   },
 }));
-jest.mock('../sheet-actions', () => ({ SheetActionsSheet: () => null }));
+jest.mock('../sheet-actions', () => ({
+  SheetActionsSheet: ({ sheet }: { sheet?: AnswerSheet }) =>
+    sheet ? <span data-testid="actions">{sheet.url}</span> : null,
+}));
 jest.mock('react-native-svg', () => ({
   __esModule: true,
   default: ({
@@ -1453,7 +1478,28 @@ it('科目详情同时显示赋分和原始分', async () => {
   expect(container.textContent).not.toContain('赋分');
 });
 
-it.each(['知识章节', '题组得分率'])('%s 分帧展开并复用已有行', async (title) => {
+it('分帧追加只构造新增行，替换同长度数据时更新已挂载批次', async () => {
+  jest.useFakeTimers();
+  const items = Array.from({ length: 23 }, (_, index) => index + 1);
+  const renderItem = jest.fn((item: number, index: number) => <span key={index}>{item},</span>);
+  try {
+    await act(async () => root.render(<ProgressiveRows items={items} renderItem={renderItem} />));
+    for (const count of [20, 23]) {
+      await act(async () => {
+        jest.advanceTimersByTime(16);
+      });
+      expect(renderItem).toHaveBeenCalledTimes(count);
+      expect(renderItem).toHaveBeenLastCalledWith(count, count - 1);
+    }
+    const updated = items.map((value) => value * 2);
+    await act(async () => root.render(<ProgressiveRows items={updated} renderItem={renderItem} />));
+    expect(container.textContent).toBe(updated.join(',') + ',');
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it.each(['知识章节', '题组得分率', '逐题分析'])('%s 分帧展开并复用已有行', async (title) => {
   jest.useFakeTimers();
   const labels = Array.from({ length: 23 }, (_, index) => `虚构条目 ${index + 1}`);
   const read = jest.fn();
@@ -1462,6 +1508,10 @@ it.each(['知识章节', '题组得分率'])('%s 分帧展开并复用已有行'
     Object.defineProperty(mockSubject.chapterAnalysis[0], 'values', {
       get: read.mockReturnValue({ 得分: '0' }),
     });
+  } else if (title === '逐题分析') {
+    const items = labels.map((label) => ({ label, values: { 得分: '0' } }));
+    Object.defineProperty(items[0], 'values', { get: read.mockReturnValue({ 得分: '0' }) });
+    mockSubject.reportSections = [{ id: 'analysis', title, items }];
   } else {
     const series = [{ label: '本人', percent: 0 }];
     const comparisons = labels.map((label) => ({ label, series }));
@@ -1733,6 +1783,12 @@ it('作文卡片按数据出现，原卷入口与科目统计按能力显示', a
 it('概览和折叠状态不挂载水印卡查询，展开逐题明细后才加载', async () => {
   const get = providerRegistry.get as unknown as jest.Mock;
   get.mockReturnValue({ getWatermarkedAnswerSheets: jest.fn() });
+  const pages = Array.from({ length: 24 }, (_, index) => ({
+    subject: '化学',
+    url: `https://example.com/marked-${index}.jpg`,
+    watermarked: true,
+  }));
+  mockSheets = { data: pages };
   const previous = mockSubject.abilityAnalysis;
   mockSubject.abilityAnalysis = [{ label: '虚构能力', values: {} }];
   try {
@@ -1744,12 +1800,24 @@ it('概览和折叠状态不挂载水印卡查询，展开逐题明细后才加�
         .click(),
     );
     expect(mockMarkedOptions).toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="body"]')).toBeNull();
+    const thumbnails = container.querySelectorAll('[data-testid="marked-thumbnail"]');
+    expect(thumbnails).toHaveLength(3);
+    const page = thumbnails[1].closest('button')!;
+    await act(async () => {
+      page.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+    });
+    expect(container.querySelector('[data-testid="actions"]')?.textContent).toBe(pages[1].url);
+    await act(async () => page.click());
+    expect(container.querySelector('[data-testid="preview"]')?.textContent).toBe('2 / 24');
     mockMarkedOptions.mockClear();
     await act(async () =>
       container.querySelector<HTMLButtonElement>('[aria-label="收起答题详情"]')!.click(),
     );
     expect(mockMarkedOptions).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="marked-thumbnail"]')).toBeNull();
   } finally {
+    mockSheets = { data: [] };
     mockSubject.abilityAnalysis = previous;
     get.mockReturnValue(undefined);
   }
@@ -1783,9 +1851,10 @@ it('答题详情在没有逐题与答题卡时给出说明，加载失败可重�
     );
     expect(container.textContent).not.toContain('平台未提供本科目');
     // 取答题卡失败时提示并可重试，而不是留白。
-    mockSheets = { error: new Error('fictional') };
+    mockSheets = { ...mockSheets, error: new ProviderError('RESTRICTED', 'denied') };
     await act(async () => root.render(<Subject />));
     expect(container.textContent).toContain('答题卡加载失败。');
+    expect(container.querySelector('[data-testid="marked-thumbnail"]')).toBeNull();
     await act(async () =>
       Array.from(container.querySelectorAll<HTMLButtonElement>('button'))
         .find((button) => button.textContent === '重试')!

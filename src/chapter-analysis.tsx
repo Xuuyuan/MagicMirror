@@ -95,6 +95,10 @@ const ChapterRow = memo(function ChapterRow({ item }: { item: SubjectAnalysisIte
   );
 });
 
+function renderChapter(item: SubjectAnalysisItem, index: number) {
+  return <ChapterRow key={`${item.label}-${index}`} item={item} />;
+}
+
 export function ChapterAnalysis({ items }: { items?: SubjectAnalysisItem[] }) {
   const [expanded, setExpanded] = useState(false);
   if (!items?.length) return null;
@@ -113,12 +117,7 @@ export function ChapterAnalysis({ items }: { items?: SubjectAnalysisItem[] }) {
           onPress={() => setExpanded((value) => !value)}
         />
       </View>
-      {expanded && (
-        <ProgressiveRows
-          items={items}
-          renderItem={(item, index) => <ChapterRow key={`${item.label}-${index}`} item={item} />}
-        />
-      )}
+      {expanded && <ProgressiveRows items={items} renderItem={renderChapter} />}
     </Card>
   );
 }
