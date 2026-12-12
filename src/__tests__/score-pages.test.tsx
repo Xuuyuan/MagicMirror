@@ -137,6 +137,24 @@ jest.mock('@tanstack/react-query', () => ({
 }));
 jest.mock('react-native', () => ({
   BackHandler: { addEventListener: () => ({ remove: () => {} }) },
+  FlatList: ({
+    data,
+    initialNumToRender,
+    ListHeaderComponent,
+    renderItem,
+  }: {
+    data: AnswerSheet[];
+    initialNumToRender: number;
+    ListHeaderComponent: ReactNode;
+    renderItem: (props: { item: AnswerSheet; index: number }) => ReactNode;
+  }) => (
+    <div>
+      {ListHeaderComponent}
+      {data.slice(0, initialNumToRender).map((item, index) => (
+        <div key={item.url}>{renderItem({ item, index })}</div>
+      ))}
+    </div>
+  ),
   Modal: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   StyleSheet: { absoluteFill: {} },
   View: ({
@@ -1693,6 +1711,22 @@ it('考试详情顶部提示按单场考试记忆关闭状态', async () => {
     delete mockResult.notice;
     mockResult.examId = 'fictional-exam';
   }
+});
+
+it('多页答题卡只挂载首批缩略图，保留科目页顶部切换入口', async () => {
+  mockProviderId = 'zhixue';
+  mockAnswerSheets = Array.from({ length: 24 }, (_, i) => ({
+    subject: '化学',
+    url: `https://example.com/${i}.jpg`,
+    watermarked: false,
+  }));
+  await act(async () => root.render(<Subject />));
+  const tab = Array.from(container.querySelectorAll('button')).find(
+    (item) => item.textContent === '答题卡',
+  )!;
+  await act(async () => tab.click());
+  expect(container.querySelectorAll('[data-testid="answer-thumbnail"]')).toHaveLength(3);
+  expect(container.textContent).toContain('答题卡');
 });
 
 it.each([false, true])('智学网答题卡检测到归档时显示恢复入口（预览：%s）', async (preview) => {

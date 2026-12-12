@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocalSearchParams } from 'expo-router';
-import { Pressable, View } from 'react-native';
+import { FlatList, Pressable, View } from 'react-native';
 import { Button, IconButton, List, Text } from 'react-native-paper';
 import { useAccounts } from '@/src/accounts-context';
 import {
@@ -318,7 +318,7 @@ function EmbeddedSheetGallery({
   hasPapers,
   sheetKind,
   onChangeKind,
-  enabled,
+  header,
   onLongPress,
 }: {
   accountId: string;
@@ -330,7 +330,7 @@ function EmbeddedSheetGallery({
   hasPapers: boolean;
   sheetKind: SheetKind;
   onChangeKind: (kind: SheetKind) => void;
-  enabled: boolean;
+  header: ReactNode;
   onLongPress: (sheet: AnswerSheet) => void;
 }) {
   const tokens = useBentoTheme();
@@ -356,11 +356,11 @@ function EmbeddedSheetGallery({
   );
   const answerQuery = useQuery({
     ...answerOptions,
-    enabled: enabled && sheetKind === 'answer',
+    enabled: sheetKind === 'answer',
   });
   const paperQuery = useQuery({
     ...paperOptions,
-    enabled: enabled && hasPapers && sheetKind === 'paper',
+    enabled: hasPapers && sheetKind === 'paper',
   });
   const currentQuery = sheetKind === 'paper' && hasPapers ? paperQuery : answerQuery;
   const sheets = currentQuery.data ?? [];
@@ -371,103 +371,112 @@ function EmbeddedSheetGallery({
     setArchivedSheets(sheets);
   }
 
+  const ready = !currentQuery.isPending && !currentQuery.error && archivedSheets !== sheets;
   return (
-    <View style={{ gap: spacing.md }}>
-      {hasPapers ? (
-        <SegmentedControl<SheetKind>
-          accessibilityLabel="图片类型"
-          value={sheetKind}
-          onChange={onChangeKind}
-          options={[
-            { value: 'answer', label: '答题卡' },
-            { value: 'paper', label: '试卷原卷' },
-          ]}
-        />
-      ) : null}
+    <>
+      <FlatList
+        data={ready ? sheets : []}
+        initialNumToRender={3}
+        maxToRenderPerBatch={3}
+        windowSize={5}
+        contentContainerStyle={{ padding: 16, gap: spacing.md, paddingBottom: 24 }}
+        keyExtractor={(sheet, index) => `${sheet.subject}-${sheet.url}-${index}`}
+        ListHeaderComponent={
+          <View style={{ gap: spacing.md }}>
+            {header}
+            {hasPapers ? (
+              <SegmentedControl<SheetKind>
+                accessibilityLabel="图片类型"
+                value={sheetKind}
+                onChange={onChangeKind}
+                options={[
+                  { value: 'answer', label: '答题卡' },
+                  { value: 'paper', label: '试卷原卷' },
+                ]}
+              />
+            ) : null}
 
-      {currentQuery.isPending ? (
-        <LoadingState label={sheetKind === 'paper' ? '正在加载试卷原卷…' : '正在加载答题卡…'} />
-      ) : currentQuery.error ? (
-        <ErrorCard
-          error={currentQuery.error}
-          retry={() => void currentQuery.refetch()}
-          accountId={accountId}
-        />
-      ) : archivedSheets === sheets ? (
-        <Card>
-          <SheetArchiveNotice
-            accountId={accountId}
-            revision={revision}
-            examId={examId}
-            subjectId={subjectId}
-            retry={() => {
-              void currentQuery.refetch().then(() => setArchivedSheets(undefined));
-            }}
-            retryText="重新获取答题卡"
-          />
-        </Card>
-      ) : !sheets.length ? (
-        <EmptyState
-          icon="image-off-outline"
-          title={sheetKind === 'paper' ? '暂无试卷原卷' : '暂无答题卡'}
-          description={
-            sheetKind === 'paper' ? missingPaperImagesMessage : '平台未提供本科目答题卡。'
-          }
-        />
-      ) : (
-        <View style={{ gap: spacing.md }}>
-          {sheets.map((sheet, index) => (
-            <BentoCard
-              key={`${sheet.subject}-${sheet.url}-${index}`}
-              padding="md"
-              style={{ gap: 8 }}
-            >
-              <View
-                style={{
-                  flexDirection: 'row',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                }}
-              >
-                <Text variant="titleSmall" style={{ fontWeight: '700' }}>
-                  {sheets.length > 1 ? `${sheet.subject}（第 ${index + 1} 页）` : sheet.subject}
-                </Text>
-                <Text variant="bodySmall" style={{ color: tokens.accent }}>
-                  点击放大
-                </Text>
-              </View>
-              <Pressable
-                accessibilityRole="imagebutton"
-                accessibilityLabel={`放大查看第 ${index + 1} 页`}
-                onPress={() => setPreview({ sheets, index })}
-                onLongPress={() => onLongPress(sheet)}
-              >
-                <AdaptiveSheetImage
-                  sheet={sheet}
-                  cacheAccountId={accountId}
-                  onError={
-                    sheetKind === 'answer'
-                      ? (message = sheetImageFailureMessage) => {
-                          if (message === archivedSheetMessage) showArchive();
-                          else setImageErrors((previous) => new Map(previous).set(sheet, message));
-                        }
-                      : undefined
-                  }
-                  onLoaded={() => {
-                    setImageErrors((previous) => {
-                      if (!previous.has(sheet)) return previous;
-                      const next = new Map(previous);
-                      next.delete(sheet);
-                      return next;
-                    });
+            {currentQuery.isPending ? (
+              <LoadingState
+                label={sheetKind === 'paper' ? '正在加载试卷原卷…' : '正在加载答题卡…'}
+              />
+            ) : currentQuery.error ? (
+              <ErrorCard
+                error={currentQuery.error}
+                retry={() => void currentQuery.refetch()}
+                accountId={accountId}
+              />
+            ) : archivedSheets === sheets ? (
+              <Card>
+                <SheetArchiveNotice
+                  accountId={accountId}
+                  revision={revision}
+                  examId={examId}
+                  subjectId={subjectId}
+                  retry={() => {
+                    void currentQuery.refetch().then(() => setArchivedSheets(undefined));
                   }}
+                  retryText="重新获取答题卡"
                 />
-              </Pressable>
-              {imageErrors.has(sheet) ? <Text>{imageErrors.get(sheet)}</Text> : null}
-            </BentoCard>
-          ))}
-        </View>
-      )}
+              </Card>
+            ) : !sheets.length ? (
+              <EmptyState
+                icon="image-off-outline"
+                title={sheetKind === 'paper' ? '暂无试卷原卷' : '暂无答题卡'}
+                description={
+                  sheetKind === 'paper' ? missingPaperImagesMessage : '平台未提供本科目答题卡。'
+                }
+              />
+            ) : null}
+          </View>
+        }
+        renderItem={({ item: sheet, index }) => (
+          <BentoCard padding="md" style={{ gap: 8 }}>
+            <View
+              style={{
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+              }}
+            >
+              <Text variant="titleSmall" style={{ fontWeight: '700' }}>
+                {sheets.length > 1 ? `${sheet.subject}（第 ${index + 1} 页）` : sheet.subject}
+              </Text>
+              <Text variant="bodySmall" style={{ color: tokens.accent }}>
+                点击放大
+              </Text>
+            </View>
+            <Pressable
+              accessibilityRole="imagebutton"
+              accessibilityLabel={`放大查看第 ${index + 1} 页`}
+              onPress={() => setPreview({ sheets, index })}
+              onLongPress={() => onLongPress(sheet)}
+            >
+              <AdaptiveSheetImage
+                sheet={sheet}
+                cacheAccountId={accountId}
+                onError={
+                  sheetKind === 'answer'
+                    ? (message = sheetImageFailureMessage) => {
+                        if (message === archivedSheetMessage) showArchive();
+                        else setImageErrors((previous) => new Map(previous).set(sheet, message));
+                      }
+                    : undefined
+                }
+                onLoaded={() => {
+                  setImageErrors((previous) => {
+                    if (!previous.has(sheet)) return previous;
+                    const next = new Map(previous);
+                    next.delete(sheet);
+                    return next;
+                  });
+                }}
+              />
+            </Pressable>
+            {imageErrors.has(sheet) ? <Text>{imageErrors.get(sheet)}</Text> : null}
+          </BentoCard>
+        )}
+      />
       <SheetViewerModal
         sheets={viewing?.sheets}
         initialIndex={viewing?.index}
@@ -480,7 +489,7 @@ function EmbeddedSheetGallery({
           if (sheetKind === 'answer' && message === archivedSheetMessage) showArchive();
         }}
       />
-    </View>
+    </>
   );
 }
 
@@ -754,7 +763,13 @@ export default function Subject() {
             <Text style={{ color: tokens.textMuted }}>没有符合条件的题目。</Text>
           ) : null}
         </AnswerDetailsCard>
-      ) : (
+      ) : null}
+    </>
+  );
+  return (
+    <Screen>
+      <Header title={detail.subject} subtitle={examName} back />
+      {activeTab === 'sheets' ? (
         <EmbeddedSheetGallery
           key={JSON.stringify([accountId, revision, examId, subjectId, reportId, sheetKind])}
           accountId={accountId}
@@ -766,16 +781,10 @@ export default function Subject() {
           hasPapers={hasPapers}
           sheetKind={sheetKind}
           onChangeKind={setSheetKind}
-          enabled={activeTab === 'sheets'}
+          header={content}
           onLongPress={setActions}
         />
-      )}
-    </>
-  );
-  return (
-    <Screen>
-      <Header title={detail.subject} subtitle={examName} back />
-      {virtual ? (
+      ) : virtual ? (
         <QuestionScoreGroups
           header={<View style={{ gap: 12 }}>{content}</View>}
           collapsed={!expanded}
