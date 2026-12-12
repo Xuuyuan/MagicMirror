@@ -179,6 +179,25 @@ beforeEach(() => {
 });
 afterEach(() => cleanupQueryPage(root, client, container));
 
+it('长项目列表按批展开，选中后收起并保留选择', async () => {
+  mockProjects.mockResolvedValue(
+    Array.from({ length: 65 }, (_, i) => ({ id: `E${i}`, name: `项目${i}` })),
+  );
+  await render();
+  const toggle = () =>
+    act(async () =>
+      container.querySelector<HTMLButtonElement>('[aria-label="选择考试项目"]')!.click(),
+    );
+  await toggle();
+  expect(container.querySelectorAll('[role="menuitem"]')).toHaveLength(30);
+  await click('加载更多选项');
+  await click('项目45');
+  expect(container.querySelectorAll('[role="menuitem"]')).toHaveLength(0);
+  expect(container.textContent).toContain('项目45');
+  await toggle();
+  expect(container.querySelectorAll('[role="menuitem"]')).toHaveLength(30);
+});
+
 it('先核对再确认；连续点击只绑定一次，刷新列表后返回', async () => {
   const list = jest.fn().mockResolvedValue({ pages: [[]], pageParams: [0] });
   await client.fetchQuery({ queryKey: examsKey, queryFn: list });

@@ -1802,14 +1802,14 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
       const paperId = target.paperId ?? course?.paperId;
       // 只有实时科目列表仍能确认相同试卷时，才复用本人逐题数据。
       const confirmedPaper = course !== undefined && course.paperId === paperId;
-      const paperOwn = await loadOwnPaper(
-        session,
-        { examId, statId: target.statId, courseId: target.courseId, paperId },
-        options,
-        !confirmedPaper,
-      );
-      const [analyses, sectionsData, classSectionsData, rankInfo, errors, baseIndex] =
+      const [paperOwn, analyses, sectionsData, classSectionsData, rankInfo, errors, baseIndex] =
         await Promise.all([
+          loadOwnPaper(
+            session,
+            { examId, statId: target.statId, courseId: target.courseId, paperId },
+            options,
+            !confirmedPaper,
+          ),
           optional(
             reportRequest(
               session,

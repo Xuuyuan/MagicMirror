@@ -1,7 +1,7 @@
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { router } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import { FlatList, Pressable, ScrollView, useWindowDimensions, View } from 'react-native';
 import { Appbar, Button, Menu, Text } from 'react-native-paper';
 import { AcademicYearPicker } from '@/src/academic-year-picker';
@@ -331,6 +331,85 @@ function ExamListSkeleton() {
   );
 }
 
+const ExamCard = memo(function ExamCard({
+  item,
+  claiming,
+  loadingThis,
+  failed,
+  openExam,
+  loadExam,
+}: {
+  item: ExamSummary;
+  claiming: boolean;
+  loadingThis: boolean;
+  failed: boolean;
+  openExam: (exam: ExamSummary) => void;
+  loadExam: (id: string) => void;
+}) {
+  const tokens = useBentoTheme();
+  const unavailable = item.availability === 'unavailable';
+  const accessLabel = unavailable
+    ? `${item.name}未开放`
+    : item.hasResult === false
+      ? `加载${item.name}`
+      : `查看${item.name}`;
+  return (
+    <BentoCard
+      padding="md"
+      disabled={claiming || unavailable}
+      accessibilityLabel={accessLabel}
+      onPress={() => openExam(item)}
+      style={{ gap: 8 }}
+    >
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+        }}
+      >
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text
+            variant="titleSmall"
+            style={{
+              fontSize: 15,
+              lineHeight: 22,
+              fontWeight: '600',
+              color: unavailable ? tokens.textMuted : tokens.text,
+            }}
+          >
+            {item.name}
+          </Text>
+          <ExamMeta exam={item} loading={loadingThis} />
+        </View>
+        {!unavailable ? (
+          <MaterialCommunityIcons name="chevron-right" size={20} color={tokens.textMuted} />
+        ) : null}
+      </View>
+      {failed ? (
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            paddingTop: 6,
+            borderTopWidth: 1,
+            borderTopColor: tokens.cardBorder,
+          }}
+        >
+          <Text variant="bodySmall" style={{ color: tokens.bad }}>
+            加载失败，请稍后重试。
+          </Text>
+          <Button compact onPress={() => loadExam(item.id)}>
+            重试加载
+          </Button>
+        </View>
+      ) : null}
+    </BentoCard>
+  );
+});
+
 export default function ExamsHome() {
   const tokens = useBentoTheme();
   const { active, loading, error: storageError, reload } = useAccounts();
@@ -422,27 +501,34 @@ export default function ExamsHome() {
   const pages = query.data?.pages;
   const exams = useMemo(() => mergeExamPages(pages ?? []), [pages]);
 
-  const loadExam = (examId: string) => {
-    if (active && !claiming) {
-      claim.mutate({ accountId: active.id, revision: active.revision, examId });
-    }
-  };
+  const accountId = active?.id;
+  const revision = active?.revision;
+  const { mutate } = claim;
+  const loadExam = useCallback(
+    (examId: string) => {
+      if (accountId && revision && !claiming) mutate({ accountId, revision, examId });
+    },
+    [accountId, revision, claiming, mutate],
+  );
   const refreshExams = () => {
     if (!query.isEnabled || query.isFetching) return;
     // Keep the old pages until success, then restart pagination from the fresh cursor.
     void queryClient.prefetchInfiniteQuery({ ...examOptions, staleTime: 0, pages: 1 });
   };
-  const openExam = (exam: ExamSummary) => {
-    if (exam.availability === 'unavailable') return;
-    if (exam.hasResult === false) {
-      loadExam(exam.id);
-      return;
-    }
-    router.push({
-      pathname: '/result',
-      params: { accountId: active!.id, examId: exam.id, examName: exam.name },
-    });
-  };
+  const openExam = useCallback(
+    (exam: ExamSummary) => {
+      if (!accountId || exam.availability === 'unavailable') return;
+      if (exam.hasResult === false) {
+        loadExam(exam.id);
+        return;
+      }
+      router.push({
+        pathname: '/result',
+        params: { accountId, examId: exam.id, examName: exam.name },
+      });
+    },
+    [accountId, loadExam],
+  );
 
   const selectedStudent =
     profiles.data?.[selectedStudentIndex(profiles.data, active?.selectedProfile?.id)];
@@ -593,74 +679,16 @@ export default function ExamsHome() {
               <EmptyState icon="file-document-outline" title="暂无考试" />
             ) : null
           }
-          renderItem={({ item }) => {
-            const loadingThis = claiming && claim.variables?.examId === item.id;
-            const unavailable = item.availability === 'unavailable';
-            const accessLabel = unavailable
-              ? `${item.name}未开放`
-              : item.hasResult === false
-                ? `加载${item.name}`
-                : `查看${item.name}`;
-            return (
-              <BentoCard
-                padding="md"
-                disabled={claiming || unavailable}
-                accessibilityLabel={accessLabel}
-                onPress={() => openExam(item)}
-                style={{ gap: 8 }}
-              >
-                <View
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                  }}
-                >
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text
-                      variant="titleSmall"
-                      style={{
-                        fontSize: 15,
-                        lineHeight: 22,
-                        fontWeight: '600',
-                        color: unavailable ? tokens.textMuted : tokens.text,
-                      }}
-                    >
-                      {item.name}
-                    </Text>
-                    <ExamMeta exam={item} loading={loadingThis} />
-                  </View>
-                  {!unavailable ? (
-                    <MaterialCommunityIcons
-                      name="chevron-right"
-                      size={20}
-                      color={tokens.textMuted}
-                    />
-                  ) : null}
-                </View>
-                {claimForAccount && claim.error && claim.variables?.examId === item.id ? (
-                  <View
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      paddingTop: 6,
-                      borderTopWidth: 1,
-                      borderTopColor: tokens.cardBorder,
-                    }}
-                  >
-                    <Text variant="bodySmall" style={{ color: tokens.bad }}>
-                      加载失败，请稍后重试。
-                    </Text>
-                    <Button compact onPress={() => loadExam(item.id)}>
-                      重试加载
-                    </Button>
-                  </View>
-                ) : null}
-              </BentoCard>
-            );
-          }}
+          renderItem={({ item }) => (
+            <ExamCard
+              item={item}
+              claiming={claiming}
+              loadingThis={claiming && claim.variables?.examId === item.id}
+              failed={claimForAccount && !!claim.error && claim.variables?.examId === item.id}
+              openExam={openExam}
+              loadExam={loadExam}
+            />
+          )}
           ListFooterComponent={
             query.hasNextPage ? (
               <Button

@@ -1,8 +1,33 @@
-import { useCallback } from 'react';
+import { useCallback, useState, type ReactNode } from 'react';
 import { useFocusEffect } from 'expo-router';
 import { BackHandler, View, type StyleProp, type ViewStyle } from 'react-native';
 import { Button, Menu, useTheme } from 'react-native-paper';
 import { radius } from './theme';
+
+const batchSize = 30;
+
+// 菜单关闭时卸载，下一次展开从首批选项开始。
+function OptionBatch<T>({
+  options,
+  children,
+  disabled,
+}: {
+  options: readonly T[];
+  children: (option: T) => ReactNode;
+  disabled?: boolean;
+}) {
+  const [limit, setLimit] = useState(batchSize);
+  return (
+    <>
+      {options.slice(0, limit).map(children)}
+      {limit < options.length && (
+        <Button disabled={disabled} onPress={() => setLimit((count) => count + batchSize)}>
+          加载更多选项
+        </Button>
+      )}
+    </>
+  );
+}
 
 export function InlineSelect<T extends string | boolean>({
   label,
@@ -71,24 +96,26 @@ export function InlineSelect<T extends string | boolean>({
           accessibilityRole="menu"
           style={{ borderTopWidth: 1, borderTopColor: colors.outlineVariant }}
         >
-          {options.map((option) => {
-            const selected = option.value === value;
-            return (
-              <Menu.Item
-                key={String(option.value)}
-                trailingIcon={selected ? 'check' : undefined}
-                title={option.label}
-                accessibilityState={{ selected }}
-                disabled={disabled || option.disabled}
-                style={{ maxWidth: '100%' }}
-                contentStyle={{ minWidth: 0, maxWidth: '100%' }}
-                onPress={() => {
-                  onOpenChange(false);
-                  onSelect(option.value);
-                }}
-              />
-            );
-          })}
+          <OptionBatch options={options} disabled={disabled}>
+            {(option) => {
+              const selected = option.value === value;
+              return (
+                <Menu.Item
+                  key={String(option.value)}
+                  trailingIcon={selected ? 'check' : undefined}
+                  title={option.label}
+                  accessibilityState={{ selected }}
+                  disabled={disabled || option.disabled}
+                  style={{ maxWidth: '100%' }}
+                  contentStyle={{ minWidth: 0, maxWidth: '100%' }}
+                  onPress={() => {
+                    onOpenChange(false);
+                    onSelect(option.value);
+                  }}
+                />
+              );
+            }}
+          </OptionBatch>
         </View>
       )}
     </View>

@@ -1241,6 +1241,26 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
     ]);
   });
 
+  it('逐题数据尚未返回时并行发起单科分析', async () => {
+    let waiting = false;
+    let overlap = false;
+    const transport = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/weChat/courseInfo')) return response(courseInfoBody);
+      if (url.includes('/weChat/paper/question')) {
+        waiting = true;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        waiting = false;
+        return response(paperQuestionRoster);
+      }
+      if (url.includes('/result/question/analysis')) overlap = waiting;
+      return response({ status: 0, data: {} });
+    };
+    const provider = createXiaolixuebanProvider({ transport, pollIntervalMs: 0 });
+    await provider.getSubjectDetail!(freshSession(), '111', '2:5');
+    expect(overlap).toBe(true);
+  });
+
   it('单科详情在整班数据中找不到本人时拒绝，不回退到其他同学', async () => {
     const { provider } = setup([
       ...loginRoutes(),
