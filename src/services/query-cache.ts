@@ -6,7 +6,8 @@ export function createAccountQueryCache() {
   return new QueryCache({
     onError(error, query) {
       const [scope, , , kind] = query.queryKey;
-      if (scope !== 'account' || (kind !== 'result' && kind !== 'subject')) return;
+      if (scope !== 'account') return;
+      if (kind !== 'result' && kind !== 'subject' && kind !== 'question-images') return;
       if (
         isLoginRequiredError(error) ||
         (error instanceof ProviderError && error.code === 'RESTRICTED')

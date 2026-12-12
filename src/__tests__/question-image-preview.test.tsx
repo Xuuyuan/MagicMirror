@@ -9,6 +9,8 @@ let mockOptions: {
   queryFn: (context: { signal: AbortSignal }) => Promise<AnswerSheet[]>;
 };
 let mockData: AnswerSheet[] | undefined;
+let mockError: Error | undefined;
+let mockFetching = false;
 const mockGetQueryData = jest.fn();
 const mockPlural = jest.fn();
 const mockSingle = jest.fn();
@@ -17,7 +19,7 @@ const mockProvider: Pick<ScoreProvider, 'getQuestionAnswerSheets' | 'getQuestion
 jest.mock('@tanstack/react-query', () => ({
   useQuery: (options: typeof mockOptions) => {
     mockOptions = options;
-    return { data: mockData };
+    return { data: mockData, error: mockError, isFetching: mockFetching };
   },
   useQueryClient: () => ({ getQueryData: mockGetQueryData }),
 }));
@@ -65,7 +67,7 @@ jest.mock('react-native', () => ({
 }));
 jest.mock('../ui', () => ({
   Card: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  ErrorCard: () => null,
+  ErrorCard: () => <div data-error />,
   LoadingState: () => null,
 }));
 const { createRoot } = jest.requireActual<{
@@ -82,6 +84,8 @@ let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 beforeEach(() => {
   mockData = undefined;
+  mockError = undefined;
+  mockFetching = false;
   mockPlural.mockReset();
   mockSingle.mockReset();
   mockGetQueryData.mockReset().mockReturnValue(cached);
@@ -144,6 +148,17 @@ it('forwards all regions, cached exam and cancellation to the plural provider me
   mockData = regions;
   await render(student);
   expect(container.querySelector('[data-regions="3"]')).not.toBeNull();
+});
+it('重新核验本人作答时隐藏缓存图片，拒绝后显示错误', async () => {
+  mockData = [sheet];
+  mockFetching = true;
+  await render(student);
+  expect(container.querySelector('[data-regions]')).toBeNull();
+  mockFetching = false;
+  mockError = new Error('denied');
+  await render(student);
+  expect(container.querySelector('[data-regions]')).toBeNull();
+  expect(container.querySelector('[data-error]')).not.toBeNull();
 });
 it('switches an archived student image to the compact archive notice', async () => {
   mockData = [sheet];

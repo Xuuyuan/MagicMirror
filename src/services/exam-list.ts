@@ -23,6 +23,9 @@ export function examListOptions(accountId: string, revision?: string, academicYe
   return {
     queryKey: academicYear ? [...key, academicYear] : key,
     initialPageParam: 0,
+    // 自动刷新和下拉刷新都从首页重建游标，避免重新请求已浏览的历史页。
+    // fetchNextPage 仍按 getNextPageParam 追加，载入考试时可显式指定复查页数。
+    pages: 1,
     staleTime: 5 * 60 * 1000,
     queryFn: ({ pageParam, signal, client }: QueryFunctionContext<QueryKey, number>) =>
       withAccount(

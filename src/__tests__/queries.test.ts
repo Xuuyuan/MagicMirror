@@ -92,12 +92,13 @@ const result: ExamResult = {
 };
 
 it.each(['RESTRICTED', 'SESSION_EXPIRED', 'INVALID_CREDENTIALS'] as const)(
-  '权限错误 %s 清除成绩，后续断网不能恢复旧数据',
+  '权限错误 %s 清除成绩和逐题图片，后续断网不能恢复旧数据',
   async (code) => {
     const client = new QueryClient({ queryCache: createAccountQueryCache() });
     for (const queryKey of [
       accountQueryKeys.result('a', 'r', 'exam'),
       accountQueryKeys.subject('a', 'r', 'exam', 'chem'),
+      ['account', 'a', 'r', 'question-images', 'exam', 'chem', undefined, '1', 'student'],
     ]) {
       const offline = new ProviderError('NETWORK', 'offline');
       const denied = new ProviderError(code, 'denied');

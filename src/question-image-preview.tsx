@@ -118,7 +118,9 @@ export function QuestionImagePreview({
     },
   });
   if (!selection) return null;
-  const sheets = query.data;
+  // 重新打开本人作答时等待本次核验，避免在权限错误前短暂显示上次的图。
+  const sheets =
+    query.error || (selection.kind === 'student' && query.isFetching) ? undefined : query.data;
   const archived = archiveFailure?.selection === selection && archiveFailure.sheets === sheets;
   function dismissPreview() {
     setArchiveFailure(undefined);

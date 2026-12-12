@@ -412,6 +412,37 @@ it('invalidates the request account after switching away from a pending exam loa
   });
 });
 
+it('切回过期的列表只刷新首页，失败能继续翻页，成功后从新首页翻页', async () => {
+  const key = ['account', firstAccount.id, firstAccount.revision, 'exams'];
+  const older = { ...exam, id: 'old', name: '历史考试' };
+  const oldest = { ...exam, id: 'oldest', name: '更早考试' };
+  const switchBack = async () => {
+    mockActive = secondAccount;
+    await render();
+    await client.invalidateQueries({ queryKey: key });
+    mockActive = firstAccount;
+    await render();
+    await settle();
+  };
+  await render();
+  mockExamList.mockResolvedValueOnce([older]);
+  await click('加载更多');
+  mockExamList.mockResolvedValueOnce([exam]).mockRejectedValueOnce(new Error('offline'));
+  await switchBack();
+  expect(button('加载历史考试')).toBeDefined();
+  mockExamList.mockResolvedValueOnce([oldest]);
+  await click('加载更多');
+  expect(button('加载更早考试')).toBeDefined();
+  await switchBack();
+  expect(container.textContent).not.toContain('历史考试');
+  expect(container.textContent).not.toContain('更早考试');
+  mockExamList.mockResolvedValueOnce([older]);
+  await click('加载更多');
+  expect(
+    mockExamList.mock.calls.filter(([id]) => id === firstAccount.id).map(([, i]) => i),
+  ).toEqual([0, 1, 0, 2, 0, 1]);
+});
+
 it('refreshes only page one and keeps history on failure', async () => {
   await render();
   mockExamList.mockResolvedValueOnce([{ ...exam, id: 'old', name: '历史考试' }]);
