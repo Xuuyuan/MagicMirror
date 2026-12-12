@@ -500,11 +500,14 @@ export function createHaitunyuejuanProvider(options: HaitunyuejuanOptions = {}):
       if (!Number.isSafeInteger(start) || start < 0)
         throw new ProviderError('UNKNOWN', '分页参数无效');
       const exams = await examsForPage(session, start, options);
-      return exams.slice(start, start + examPageSize).map((exam) => ({
+      const items = exams.slice(start, start + examPageSize).map((exam) => ({
         id: String(exam.examId),
         name: exam.examName,
         date: exam.beginTime || undefined,
       }));
+      return items.length && start + items.length === exams.length
+        ? Object.assign(items, { hasNextPage: false })
+        : items;
     },
     async getExamResult(session, examId, options?: ProviderRequestOptions) {
       if (!numericId(examId)) throw new ProviderError('NOT_FOUND', '考试标识无效');

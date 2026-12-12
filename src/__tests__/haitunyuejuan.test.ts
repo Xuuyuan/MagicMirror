@@ -318,6 +318,8 @@ describe('海豚阅卷 Provider（无网络，虚构数据）', () => {
     const page2 = await provider.getExamList(freshSession(), { offset: 5 });
     expect(page1).toHaveLength(5);
     expect(page2).toHaveLength(1);
+    expect(page1.hasNextPage).not.toBe(false);
+    expect(page2.hasNextPage).toBe(false);
     expect(page1[0]).toMatchObject({ id: '9001', name: '虚构月考一', date: '2026-10-05' });
     expect(page2[0].id).toBe('9006');
     await expect(provider.getExamList(freshSession(), { offset: 6 })).resolves.toEqual([]);
@@ -330,10 +332,9 @@ describe('海豚阅卷 Provider（无网络，虚构数据）', () => {
     await expect(provider.getExamList(freshSession(), { offset: 5 })).resolves.toEqual(page2);
     expect(transport).toHaveBeenCalledTimes(3);
 
-    await expect(provider.getExamList(freshSession())).resolves.toEqual([
-      ...page1.slice(1),
-      ...page2,
-    ]);
+    const refreshed = await provider.getExamList(freshSession());
+    expect([...refreshed]).toEqual([...page1.slice(1), ...page2]);
+    expect(refreshed.hasNextPage).toBe(false);
     await expect(provider.getExamList(freshSession(), { offset: 5 })).resolves.toEqual([]);
     expect(transport).toHaveBeenCalledTimes(4);
   });

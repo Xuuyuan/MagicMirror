@@ -312,7 +312,7 @@ describe('Haofenshu Provider (no network)', () => {
         grade: undefined,
       });
       // 档案按时间正序返回，列表改为新考试在前。
-      expect(await provider.getExamList(auth)).toEqual([
+      expect([...(await provider.getExamList(auth))]).toEqual([
         { id: '789', name: '较新考试', date: '2026-07-16' },
         { id: '456', name: '虚构考试', date: '2026-06-22', category: '月考', subjectCount: 1 },
       ]);
@@ -440,8 +440,11 @@ describe('Haofenshu Provider (no network)', () => {
       name: `虚构考试 ${index + 1}`,
     }));
     const { provider, transport } = setupArchiveReports([{ code: 0, data: { list: exams } }]);
-    const page = async (offset: number) =>
-      (await provider.getExamList(session, { offset })).map((exam) => exam.id);
+    const page = async (offset: number) => {
+      const items = await provider.getExamList(session, { offset });
+      if (items.length) expect(items.hasNextPage === false).toBe(offset === 5);
+      return items.map((exam) => exam.id);
+    };
 
     expect(await page(0)).toEqual(['8', '7', '6', '5', '4']);
     expect(await page(5)).toEqual(['3', '2', '1']);
@@ -683,9 +686,9 @@ describe('Haofenshu Provider (no network)', () => {
       { code: 0, data: { list: [{ examId: 1, name: '甲的考试' }] } },
       { code: 0, data: { list: [{ examId: 2, name: '乙的考试' }] } },
     ]);
-    expect(await provider.getExamList(session)).toEqual([{ id: '1', name: '甲的考试' }]);
-    expect(await provider.getExamList(sessionB)).toEqual([{ id: '2', name: '乙的考试' }]);
-    expect(await provider.getExamList(session)).toEqual([{ id: '1', name: '甲的考试' }]);
+    expect([...(await provider.getExamList(session))]).toEqual([{ id: '1', name: '甲的考试' }]);
+    expect([...(await provider.getExamList(sessionB))]).toEqual([{ id: '2', name: '乙的考试' }]);
+    expect([...(await provider.getExamList(session))]).toEqual([{ id: '1', name: '甲的考试' }]);
     expect(transport.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
   it('classifies questions by type and keeps objective answers', async () => {
@@ -1094,13 +1097,13 @@ describe('好分数家长版多学生切换', () => {
       () => actual,
     );
     const local = ownSession(studentA);
-    expect(await provider.getExamList(local)).toEqual([{ id: '456', name: '旧档案' }]);
+    expect([...(await provider.getExamList(local))]).toEqual([{ id: '456', name: '旧档案' }]);
     actual = studentB;
     await expect(provider.getExamList(local)).rejects.toMatchObject({ code: 'RESTRICTED' });
     expect(archivesCalls(transport)).toBe(1);
     await provider.getProfiles!(local);
     actual = studentA;
-    expect(await provider.getExamList(local)).toEqual([{ id: '456', name: '刷新后的档案' }]);
+    expect([...(await provider.getExamList(local))]).toEqual([{ id: '456', name: '刷新后的档案' }]);
     expect(archivesCalls(transport)).toBe(2);
   });
 
@@ -1118,7 +1121,7 @@ describe('好分数家长版多学生切换', () => {
     await expect(provider.getExamResult(local, '456')).rejects.toMatchObject({
       code: 'RESTRICTED',
     });
-    expect(await provider.getExamList(local)).toEqual([{ id: '456', name: '甲的考试' }]);
+    expect([...(await provider.getExamList(local))]).toEqual([{ id: '456', name: '甲的考试' }]);
     expect(archivesCalls(transport)).toBe(2);
   });
 
@@ -1225,9 +1228,9 @@ describe('好分数家长版多学生切换', () => {
       snapshot(studentB),
     ]);
     const local = ownSession(studentA);
-    expect(await provider.getExamList(local)).toEqual([{ id: '456', name: '甲的考试' }]);
+    expect([...(await provider.getExamList(local))]).toEqual([{ id: '456', name: '甲的考试' }]);
     const switched = await provider.selectProfile!(local, studentB);
-    expect(await provider.getExamList(switched)).toEqual([{ id: '456', name: '乙的考试' }]);
+    expect([...(await provider.getExamList(switched))]).toEqual([{ id: '456', name: '乙的考试' }]);
     expect(archivesCalls(transport)).toBe(2);
   });
 

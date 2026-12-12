@@ -1,6 +1,7 @@
 import { createZhuxuebangProvider } from '@/src/providers/zhuxuebang';
 import { providerRegistry } from '@/src/providers/registry';
 import { bytesToBase64, utf8ToBytes } from '@/src/providers/codec';
+import { nextExamPageOffset } from '@/src/services/exams';
 import type { AuthSession, ExamResult, SubjectScore } from '@/src/domain/models';
 
 const session: AuthSession = {
@@ -131,9 +132,11 @@ describe('助学帮基础查询（虚构数据，无网络）', () => {
     const { provider, transport } = setup([
       ok({ list: [{ ...exam, isAllowQuery: false }], pageIndex: 2, pageSize: 20, count: 21 }),
     ]);
-    await expect(provider.getExamList(session, { offset: 20 })).resolves.toEqual([
+    const last = await provider.getExamList(session, { offset: 20 });
+    expect([...last]).toEqual([
       { id: '1001', name: '虚构考试', date: '2026-09-01', category: '月考' },
     ]);
+    expect(last.hasNextPage).toBe(false);
     expect(requestAt(transport, 0).body).toEqual({ pageIndex: 2, pageSize: 20, stuId: 11 });
   });
   it('拒绝错误分页返回和负 offset', async () => {
@@ -147,10 +150,18 @@ describe('助学帮基础查询（虚构数据，无网络）', () => {
     });
   });
   it('兼容官方返回的零分页占位字段，到总数后结束加载', async () => {
-    const page = ok({ list: [exam], pageIndex: 0, pageSize: 0, count: 1 });
-    const { provider } = setup([page, page]);
-    await expect(provider.getExamList(session)).resolves.toHaveLength(1);
-    await expect(provider.getExamList(session, { offset: 1 })).resolves.toEqual([]);
+    const list = Array.from({ length: 20 }, (_, examNo) => ({ ...exam, examNo }));
+    const data = { pageIndex: 0, pageSize: 0, count: 21 };
+    const finalPage = ok({ ...data, list: [exam] });
+    const { provider, transport } = setup([ok({ ...data, list }), finalPage, finalPage]);
+    const first = await provider.getExamList(session);
+    const offset = nextExamPageOffset(first, [first], 0);
+    expect(offset).toBe(20);
+    const last = await provider.getExamList(session, { offset });
+    expect(last).toHaveLength(1);
+    expect(nextExamPageOffset(last, [first, last], 20)).toBeUndefined();
+    expect(transport).toHaveBeenCalledTimes(2);
+    await expect(provider.getExamList(session, { offset: 21 })).resolves.toEqual([]);
   });
   it('考试日期不展示官方返回的零点时间', async () => {
     const { provider } = setup([

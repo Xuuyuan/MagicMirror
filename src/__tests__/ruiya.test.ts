@@ -155,7 +155,7 @@ describe('Ruiya Provider', () => {
     expect(String((transport.mock.calls[1][1] as RequestInit).body)).not.toContain(
       'fictional-password',
     );
-    await expect(provider.getExamList(auth)).resolves.toEqual([
+    expect([...(await provider.getExamList(auth))]).toEqual([
       { id: 'REPORT123', name: '虚构考试', hasResult: true },
     ]);
   });
@@ -175,7 +175,7 @@ describe('Ruiya Provider', () => {
     });
     const provider = createRuiyaProvider(transport);
     const auth = await provider.authenticate('fictional', 'fictional-password');
-    await expect(provider.getExamList(auth)).resolves.toEqual([
+    expect([...(await provider.getExamList(auth))]).toEqual([
       {
         id: 'unopened-day_2026%2004%2007',
         name: '高三4月7-8日学情调研',
@@ -191,9 +191,43 @@ describe('Ruiya Provider', () => {
       response(String(url).includes('/report/singleGroup/REPORT123') ? report : html),
     );
     const provider = createRuiyaProvider(transport);
-    await expect(provider.getExamList(session)).resolves.toEqual([
+    const page = await provider.getExamList(session);
+    expect(page.hasNextPage).toBe(false);
+    expect([...page]).toEqual([
       { id: 'REPORT123', name: '虚构考试', hasResult: true },
       { id: 'unopened-day_closed', name: '另一场考试', availability: 'unavailable' },
+    ]);
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
+  it('只使用唯一对应的同块标题，优先真实锚文本，歧义或跨块时补查', async () => {
+    const html = [
+      '<div id="day_1"><div>月考测评报告 年级：高三</div><a href="/report/singleGroup/A">查看报告</a><a href="/report/singleGroup/A">查看详情</a></div>',
+      '<div id="day_2"><div>旧标题测评报告</div><a href="/report/singleGroup/B">新标题</a></div>',
+      '<div id="day_3"><div>同日考试测评报告</div><a href="/report/singleGroup/C">查看报告</a><a href="/report/singleGroup/D">查看报告</a></div>',
+      '<div id="day_4"><div>期中测评报告</div><div>期末测评报告</div><a href="/report/singleGroup/E">查看报告</a></div>',
+      '<div id="day_5"><div>无关测评报告</div></div><a href="/report/singleGroup/F">查看报告</a>',
+      '<div id="day_6"><div>甲测评报告</div><a href="/report/singleGroup/G">查看报告</a></div>',
+      '<div id="day_7"><div>乙测评报告</div><a href="/report/singleGroup/G">查看报告</a></div>',
+    ].join('');
+    const fetched: string[] = [];
+    const provider = createRuiyaProvider(async (url) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/report/test/') return response(html);
+      const id = path.split('/').at(-1)!;
+      fetched.push(id);
+      return response('<title>详情' + id + '</title>');
+    });
+    const page = await provider.getExamList(session);
+    expect(fetched).toEqual(['C', 'D', 'E', 'F', 'G']);
+    expect(page.map((item) => item.name)).toEqual([
+      '月考',
+      '新标题',
+      '详情C',
+      '详情D',
+      '详情E',
+      '详情F',
+      '详情G',
     ]);
   });
 
@@ -367,7 +401,7 @@ describe('Ruiya Provider', () => {
     expect(auth.providerContext).toMatchObject({ host: 'http://bfzks.xueqingroom.cn' });
     expect(calls[1].init.credentials).toBe('include');
     expect((calls[1].init.headers as Record<string, string>).Cookie).toBeUndefined();
-    await expect(provider.getExamList(auth)).resolves.toEqual([
+    expect([...(await provider.getExamList(auth))]).toEqual([
       { id: 'REPORT123', name: '虚构考试', hasResult: true },
     ]);
     expect(calls[calls.length - 1].url.startsWith('http://bfzks.xueqingroom.cn/')).toBe(true);

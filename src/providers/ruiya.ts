@@ -209,6 +209,33 @@ function reportSign(html: string): string {
   if (!match?.[1]) throw new ProviderError('UNKNOWN', '平台报告缺少访问签名');
   return match[1];
 }
+
+// day_* 之后还可能有其它链接。只在完整闭合的同一块内匹配报告和标题。
+function openReportTitle(content: string) {
+  let depth = 1;
+  for (const tag of content.matchAll(/<\/?div\b[^>]*>/gi)) {
+    depth += tag[0][1] === '/' ? -1 : 1;
+    if (depth) continue;
+    const block = content.slice(0, tag.index);
+    const ids = new Set(
+      Array.from(
+        block.matchAll(/<a\b[^>]*\shref=["']\/report\/singleGroup\/([^"']+)["']/gi),
+        (link) => link[1],
+      ),
+    );
+    if (ids.size !== 1) return;
+    const [id] = ids;
+    if (!/^[A-Za-z0-9]+$/.test(id)) return;
+    const titles = new Set<string>();
+    for (const item of block.matchAll(/<div\b[^>]*>([^<]+)<\/div>/gi)) {
+      const title = /^(.+?)\s*测评报告(?:\s*年级：[^\s]+)?$/.exec(htmlText(item[1]))?.[1];
+      if (title && !needsReportName(title, id)) titles.add(title);
+    }
+    if (titles.size === 1) return { id, name: [...titles][0] };
+    return;
+  }
+}
+
 function reportLinks(html: string): ExamSummary[] {
   const results = new Map<string, ExamSummary>();
   const pattern = /<a[^>]+href=["'](\/report\/singleGroup\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
@@ -221,11 +248,19 @@ function reportLinks(html: string): ExamSummary[] {
     if (!previous || (needsReportName(previous.name, id) && !needsReportName(name, id)))
       results.set(id, { id, name, hasResult: true });
   }
-  const unopenedPattern =
-    /<div[^>]+id=["'](day_[^"']+)["'][^>]*>([\s\S]*?)(?=<div[^>]+id=["']day_|$)/gi;
-  while ((match = unopenedPattern.exec(html))) {
+  const blockTitles = new Map<string, string | undefined>();
+  const dayPattern = /<div[^>]+id=["'](day_[^"']+)["'][^>]*>([\s\S]*?)(?=<div[^>]+id=["']day_|$)/gi;
+  while ((match = dayPattern.exec(html))) {
     // 同一报告块已有可访问链接时，以开放状态为准，忽略其他入口的提示。
-    if (/href=["']\/report\/singleGroup\//i.test(match[2])) continue;
+    if (/href=["']\/report\/singleGroup\//i.test(match[2])) {
+      const title = openReportTitle(match[2]);
+      if (title) {
+        const { id, name } = title;
+        if (!blockTitles.has(id)) blockTitles.set(id, name);
+        else if (blockTitles.get(id) !== name) blockTitles.set(id, undefined);
+      }
+      continue;
+    }
     if (
       !/<a\b[^>]*href=["']javascript:[^>]*>(?:(?!<\/a>)[\s\S])*未开放(?:(?!<\/a>)[\s\S])*<\/a>/i.test(
         match[2],
@@ -245,6 +280,10 @@ function reportLinks(html: string): ExamSummary[] {
       .trim();
     const id = `unopened-${encodeURIComponent(match[1])}`;
     if (!results.has(id)) results.set(id, { id, name, availability: 'unavailable' });
+  }
+  for (const [id, name] of blockTitles) {
+    const exam = results.get(id);
+    if (name && exam?.hasResult && needsReportName(exam.name, id)) exam.name = name;
   }
   return [...results.values()];
 }
@@ -1042,7 +1081,7 @@ export function createRuiyaProvider(
       throwIfAborted(options?.signal);
       const links = reportLinks(html);
       await fillReportTitles(session, links, options?.signal);
-      return links;
+      return links.length ? Object.assign(links, { hasNextPage: false }) : links;
     },
     async getExamResult(
       session,

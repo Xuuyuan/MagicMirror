@@ -814,12 +814,15 @@ export function createZhuxuebangProvider(
         throw new ProviderError('UNKNOWN', '助学帮返回了不匹配的分页');
       if (offset >= value.count) return [];
       // 列表 isAllowQuery=false 可能是占位值；官方打开报告时以 CheckExamState 为准。
-      return value.list.slice(offset % pageSize).map((item) => ({
+      const items = value.list.slice(offset % pageSize).map((item) => ({
         id: String(item.examNo),
         name: item.examName,
         date: item.examTime?.replace(/^(\d{4}-\d{2}-\d{2})[ T]\d{2}:\d{2}:\d{2}$/, '$1'),
         category: item.examType || undefined,
       }));
+      return items.length && offset + items.length === value.count
+        ? Object.assign(items, { hasNextPage: false })
+        : items;
     },
     async getExamResult(session, examId, requestOptions) {
       return examResult(session, await examState(session, examId, requestOptions), requestOptions);

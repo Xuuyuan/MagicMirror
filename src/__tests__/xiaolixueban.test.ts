@@ -435,6 +435,7 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
       { match: '/api/exam/plan/student/all', body: examListBody },
     ]);
     const exams = await provider.getExamList(freshSession());
+    expect(exams.hasNextPage).not.toBe(false);
     expect(exams).toEqual([
       { id: '111', name: '示例月考一', date: '2026-10-14', category: '常规考试', hasResult: true },
       { id: '112', name: '示例月考二', date: '2026-10-13', category: '区域考试' },
@@ -453,6 +454,33 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
       .filter((call) => call[0].includes('/api/exam/plan/student/all'))
       .at(-1)!;
     expect(new URL(second[0]).searchParams.get('pageNo')).toBe('2');
+  });
+
+  it('总数与返回行吻合时结束分页，偏移落在末页时不再补查下一页', async () => {
+    const firstPage = Array.from({ length: 20 }, (_, i) => ({ examId: i + 1, examName: '月考' }));
+    const secondPage = examListBody.data.exam;
+    const { provider, transport } = setup([
+      { match: 'pageNo=1', body: { status: 0, data: { exam: firstPage, totalCount: 22 } } },
+      { match: 'pageNo=2', body: { status: 0, data: { exam: secondPage, totalCount: 22 } } },
+    ]);
+    const session = freshSession();
+    const across = await provider.getExamList(session, { offset: 19 });
+    expect(across.map((item) => item.id)).toEqual(['20', '111', '112']);
+    expect(across.hasNextPage).toBe(false);
+    const last = await provider.getExamList(session, { offset: 21 });
+    expect(last.map((item) => item.id)).toEqual(['112']);
+    expect(last.hasNextPage).toBe(false);
+    expect(transport).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([undefined, 0, 1, 2.5])('总数为 %s 时不将两行短页判断为末页', async (totalCount) => {
+    const { provider } = setup([
+      {
+        match: 'pageNo=1',
+        body: { status: 0, data: { exam: examListBody.data.exam, totalCount } },
+      },
+    ]);
+    expect((await provider.getExamList(freshSession())).hasNextPage).toBeUndefined();
   });
 
   it('考试列表下拉刷新会重新请求，并让成绩定位看到刷新后的数据', async () => {

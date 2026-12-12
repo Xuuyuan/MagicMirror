@@ -887,7 +887,7 @@ export function createHaofenshuProvider(
       const exams = data?.list ?? [];
       const end = Math.max(0, exams.length - start);
       const first = Math.max(0, end - 5);
-      return exams
+      const items = exams
         .slice(first, end)
         .reverse()
         .map((exam) => ({
@@ -897,6 +897,7 @@ export function createHaofenshuProvider(
           ...(exam.type !== undefined && exam.type !== '' ? { category: exam.type } : {}),
           ...(exam.paperCount !== undefined ? { subjectCount: exam.paperCount } : {}),
         }));
+      return items.length && first === 0 ? Object.assign(items, { hasNextPage: false }) : items;
     },
     async getExamResult(session, examId, options?: ProviderRequestOptions) {
       if (!/^[A-Za-z0-9_-]+$/.test(examId)) throw new ProviderError('NOT_FOUND', '考试标识无效');

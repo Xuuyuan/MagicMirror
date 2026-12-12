@@ -1069,7 +1069,7 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
     session: AuthSession,
     pageNo: number,
     options?: ProviderRequestOptions,
-  ): Promise<ExamRow[]> {
+  ): Promise<z.infer<typeof examListSchema>> {
     const pages = examRowsOf(session);
     const entry = { ...(pages.get(pageNo) ?? { rows: [], expiresAt: 0 }) };
     if (pageNo <= examLookupPages) pages.set(pageNo, entry);
@@ -1095,7 +1095,7 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
         expiresAt: Date.now() + 60_000,
       });
     }
-    return data.exam;
+    return data;
   }
 
   /** 在考试列表中定位一场考试（最多翻 5 页），读取赋分/原始分等列表级字段。 */
@@ -1112,7 +1112,7 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
       const rows =
         cached && cached.expiresAt > Date.now()
           ? cached.rows
-          : await fetchExamPage(session, pageNo, options);
+          : (await fetchExamPage(session, pageNo, options)).exam;
       const row = rows.find((item) => item.examId === examId);
       if (row)
         return row.stat?.statId === statId || (allowExamStat && row.stat?.statId === 0)
@@ -1337,9 +1337,13 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
       const pageNo = Math.floor(offset / examPageSize) + 1;
       // 列表入口始终向平台获取最新数据。
       const start = offset % examPageSize;
-      let rows = await fetchExamPage(session, pageNo, options);
-      if (start > 0) rows = [...rows, ...(await fetchExamPage(session, pageNo + 1, options))];
-      return rows.slice(start, start + examPageSize).map((row): ExamSummary => {
+      let { exam: rows, totalCount } = await fetchExamPage(session, pageNo, options);
+      if (start > 0 && offset - start + rows.length !== totalCount) {
+        const next = await fetchExamPage(session, pageNo + 1, options);
+        rows = [...rows, ...next.exam];
+        if (totalCount !== next.totalCount) totalCount = undefined;
+      }
+      const items = rows.slice(start, start + examPageSize).map((row): ExamSummary => {
         const summary: ExamSummary = { id: row.examId, name: row.examName };
         const date = formatExamDate(row.startDate ?? row.endDate);
         if (date) summary.date = date;
@@ -1348,6 +1352,9 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
         if (row.stat?.resultStatus === 0) summary.hasResult = true;
         return summary;
       });
+      // 平台有时省略总数。只在总数和返回行吻合时结束，不能仅凭短页截断。
+      const atEnd = offset + items.length === totalCount && start + items.length === rows.length;
+      return items.length && atEnd ? Object.assign(items, { hasNextPage: false }) : items;
     },
     async getExamResult(session, examId, options) {
       assertSession(session);
