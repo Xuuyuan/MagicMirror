@@ -98,6 +98,17 @@ function mockOfficialService(overrides: Record<string, unknown> = {}, reportHtml
 
 afterEach(() => jest.restoreAllMocks());
 
+it('隐藏排名时不请求班级对比，仍加载可见满分', async () => {
+  const fetchMock = mockOfficialService({
+    sortByGroup: { ErrCount: 0, scoreRank: 0, scoreShow: 1 },
+  });
+  const result = await ruiyaProvider.getExamResult(session, 'REPORT');
+  expect(result.subjects[0].maxScore).toBe(6);
+  expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/compareByGroup/'))).toBe(
+    false,
+  );
+});
+
 it('enables extended reports on the registered Ruiya provider without changing its session transport', async () => {
   const fetchMock = mockOfficialService();
   const result = await ruiyaProvider.getExamResult(session, 'REPORT');

@@ -1015,26 +1015,21 @@ export function createRuiyaProvider(
       ).text();
       const sign = encodeURIComponent(reportSign(html));
       const apiHost = session.providerContext?.host ?? host;
-      const results = await parseJson(
-        await request(session, `/api/single/resultsByGroup/${sign}`, {
-          signal: requestOptions?.signal,
-        }),
-        resultsResponseSchema,
-        `${platformLabel}成绩响应结构不符合预期`,
-      );
-      const raw = results.Results?.length
-        ? parseResults(results, examId)
-        : parseResult(html, examId);
       const init = {
         headers: xhrHeaders(reportReferer(apiHost, examId)),
         signal: requestOptions?.signal,
       };
-      const sort = await optionalReport(
-        session,
-        `/api/single/sortByGroup/${sign}/0`,
-        sortResponseSchema,
-        init,
-      );
+      const [results, sort] = await Promise.all([
+        request(session, `/api/single/resultsByGroup/${sign}`, {
+          signal: requestOptions?.signal,
+        }).then((response) =>
+          parseJson(response, resultsResponseSchema, `${platformLabel}成绩响应结构不符合预期`),
+        ),
+        optionalReport(session, `/api/single/sortByGroup/${sign}/0`, sortResponseSchema, init),
+      ]);
+      const raw = results.Results?.length
+        ? parseResults(results, examId)
+        : parseResult(html, examId);
       const ranksHidden =
         extendedReports && (Number(results.scoreRank) === 0 || Number(sort?.scoreRank) === 0);
       const gradesOnly =
@@ -1066,11 +1061,11 @@ export function createRuiyaProvider(
           /<select\b[^>]*id=["']ddlClass["'][^>]*>[\s\S]*?<option\b[^>]*value=["'](\d+)["']/i.exec(
             html,
           )?.[1];
-        const [rates, compare, lines, learning] = await Promise.all([
+        const [rates, compare, lines, learning, papers] = await Promise.all([
           gradesOnly
             ? undefined
             : optionalReport(session, `/api/single/percentByGroup/${sign}`, percentSchema, init),
-          classId
+          classId && !ranksHidden
             ? optionalReport(
                 session,
                 `/api/single/compareByGroup/${sign}/${classId}`,
@@ -1089,8 +1084,24 @@ export function createRuiyaProvider(
                 learningTotalSchema,
                 init,
               ),
+          gradesOnly
+            ? []
+            : Promise.all(
+                subjects.map(async (subject) => {
+                  if (!subject.id || subject.status === 'absent') return undefined;
+                  const paperId = subjectIdCandidates(html, subject.id, subject.subject)[0];
+                  const metadata = await optionalReport(
+                    session,
+                    `/api/single/getscorelines/${sign}/${encodeURIComponent(paperId)}`,
+                    linesSchema,
+                    init,
+                  );
+                  const max = reportNumber(metadata?.testsPaper?.TotalScore);
+                  return max !== undefined && max > 0 ? { paperId, max } : undefined;
+                }),
+              ),
         ]);
-        reportSections = examReportSections(rates, ranksHidden ? undefined : compare, lines);
+        reportSections = examReportSections(rates, compare, lines);
         const learningSection = gradesOnly ? undefined : learningTotalSection(learning);
         if (learningSection) reportSections.push(learningSection);
         if (!gradesOnly && !rates)
@@ -1101,20 +1112,6 @@ export function createRuiyaProvider(
           });
         // 考试总览也需要试卷满分；只查询轻量元数据，不预加载逐题或答题卡。
         if (!gradesOnly) {
-          const papers = await Promise.all(
-            subjects.map(async (subject) => {
-              if (!subject.id || subject.status === 'absent') return undefined;
-              const paperId = subjectIdCandidates(html, subject.id, subject.subject)[0];
-              const metadata = await optionalReport(
-                session,
-                `/api/single/getscorelines/${sign}/${encodeURIComponent(paperId)}`,
-                linesSchema,
-                init,
-              );
-              const max = reportNumber(metadata?.testsPaper?.TotalScore);
-              return max !== undefined && max > 0 ? { paperId, max } : undefined;
-            }),
-          );
           const scope = papers.some((paper) => paper !== undefined)
             ? await paperMaximumScope(session, apiHost, examId, sign, requestOptions?.reportId)
             : undefined;

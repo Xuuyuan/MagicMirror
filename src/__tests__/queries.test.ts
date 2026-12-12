@@ -6,6 +6,7 @@ import {
   paperImagesQueryOptions,
   restoreSheetArchive,
   subjectQueryOptions,
+  subjectStatisticsQueryOptions,
 } from '@/src/services/queries';
 import { withAccount } from '@/src/services/accounts';
 import {
@@ -17,6 +18,29 @@ import {
 import type { ScoreProvider } from '@/src/providers/types';
 
 jest.mock('@/src/services/accounts', () => ({ withAccount: jest.fn() }));
+
+it('科目详情和统计在冷缓存下共享同一份成绩请求', async () => {
+  const client = new QueryClient();
+  const getExamResult = jest.fn(async () => result);
+  const getSubjectStatistics = jest.fn(async () => []);
+  const provider = { getExamResult, getSubjectStatistics } as unknown as ScoreProvider;
+  jest
+    .mocked(withAccount)
+    .mockImplementation(async (_id, operation) => operation(provider, session));
+  await Promise.all([
+    client.fetchQuery(subjectQueryOptions(client, 'a', 'r', 'exam', 'chem')),
+    client.fetchQuery(subjectStatisticsQueryOptions(client, 'a', 'r', 'exam', 'chem', true)),
+  ]);
+  expect(getExamResult).toHaveBeenCalledTimes(1);
+  expect(getSubjectStatistics).toHaveBeenCalledWith(
+    session,
+    'exam',
+    'chem',
+    result,
+    expect.anything(),
+  );
+  client.clear();
+});
 
 const session: AuthSession = {
   providerId: 'fictional',

@@ -230,20 +230,30 @@ function subjectResourceQueryOptions<T>(
   subjectId: string,
   fallback: T,
   reportId?: string,
+  requireResult = false,
 ) {
   return queryOptions({
     queryKey,
     enabled: enabled && !!revision,
-    queryFn: ({ signal }): Promise<T> =>
-      withAccount(
+    queryFn: async ({ signal }): Promise<T> => {
+      // 统计和科目详情共享总成绩请求，在进入账号会话前等待，避免嵌套加锁。
+      const sharedResult = requireResult
+        ? await queryClient.fetchQuery(
+            examResultQueryOptions(accountId, revision, examId, reportId),
+          )
+        : undefined;
+      throwIfAborted(signal);
+      return withAccount(
         accountId,
         async (provider, session, requestSignal) => {
           const fetchResource = pick(provider);
           if (!fetchResource) return fallback;
           throwIfAborted(requestSignal);
-          const result = queryClient.getQueryData<ExamResult>(
-            accountQueryKeys.result(accountId, revision, examId, reportId),
-          );
+          const result =
+            sharedResult ??
+            queryClient.getQueryData<ExamResult>(
+              accountQueryKeys.result(accountId, revision, examId, reportId),
+            );
           return fetchResource.call(provider, session, examId, subjectId, result, {
             signal: requestSignal,
             reportId,
@@ -251,7 +261,8 @@ function subjectResourceQueryOptions<T>(
         },
         signal,
         revision,
-      ),
+      );
+    },
   });
 }
 
@@ -451,6 +462,7 @@ export function subjectStatisticsQueryOptions(
     subjectId,
     [],
     reportId,
+    true,
   );
 }
 
