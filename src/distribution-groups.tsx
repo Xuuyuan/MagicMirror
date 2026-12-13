@@ -1,9 +1,9 @@
-import { useState } from 'react';
-import { View } from 'react-native';
+import { memo, useCallback, useMemo, useState } from 'react';
+import { Pressable, View } from 'react-native';
 import { Button, IconButton, Text, useTheme } from 'react-native-paper';
 import type { DistributionGroup } from './domain/models';
-
-const previewCount = 10;
+import { bentoTokens, tabularNumStyle } from './theme';
+import { ProgressiveRows, RowBatch, rowBatchSize } from './progressive-rows';
 
 type Bins = DistributionGroup['questions'][number]['bins'];
 
@@ -16,123 +16,154 @@ function scoreRangeRows(bins: Bins) {
   return bins.filter((bin) => bin.percent !== 0);
 }
 
+const DistributionRow = memo(function DistributionRow({
+  question,
+  layout,
+}: {
+  question: DistributionGroup['questions'][number];
+  layout: DistributionGroup['layout'];
+}) {
+  const theme = useTheme();
+  const tokens = bentoTokens(theme);
+  return (
+    <View
+      style={{
+        gap: 6,
+        paddingBottom: 8,
+        borderBottomWidth: 0.5,
+        borderBottomColor: theme.colors.outlineVariant,
+      }}
+    >
+      <Text variant="labelMedium">{question.label}</Text>
+      {layout === 'options' ? (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', rowGap: 8 }}>
+          {optionColumns(question.bins).map((bin, binIndex) => (
+            <View
+              key={`${bin.label}-${binIndex}`}
+              accessibilityLabel={`${question.label} ${bin.label} ${bin.value}${bin.highlight ? '，本人所在分数段' : ''}`}
+              style={{ width: '20%', alignItems: 'center', paddingHorizontal: 2, gap: 2 }}
+            >
+              <Text variant="labelSmall">{bin.label}</Text>
+              <Text variant="titleSmall" numberOfLines={1} adjustsFontSizeToFit>
+                {bin.value}
+              </Text>
+            </View>
+          ))}
+        </View>
+      ) : (
+        <View style={{ gap: 8 }}>
+          {question.bins.map((bin, binIndex) => (
+            <View
+              key={`${bin.label}-${binIndex}`}
+              accessibilityLabel={`${question.label} ${bin.label} ${bin.value}${bin.highlight ? '，本人所在分数段' : ''}`}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 8,
+              }}
+            >
+              <Text
+                variant="labelSmall"
+                style={{
+                  width: '30%',
+                  color: bin.highlight ? theme.colors.primary : theme.colors.onSurface,
+                  fontWeight: bin.highlight ? '700' : undefined,
+                }}
+              >
+                {bin.label}
+              </Text>
+              <View
+                style={{
+                  flex: 1,
+                  height: 8,
+                  borderRadius: 4,
+                  backgroundColor: tokens.subtleSurface,
+                }}
+              >
+                {bin.percent !== undefined && (
+                  <View
+                    style={{
+                      width: `${bin.percent}%`,
+                      height: 8,
+                      borderRadius: 4,
+                      backgroundColor: bin.highlight
+                        ? theme.colors.primary
+                        : theme.colors.secondary,
+                    }}
+                  />
+                )}
+              </View>
+              <Text
+                variant="bodySmall"
+                style={[
+                  tabularNumStyle,
+                  { width: 64, textAlign: 'right', color: theme.colors.onSurface },
+                ]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+              >
+                {bin.value}
+              </Text>
+            </View>
+          ))}
+        </View>
+      )}
+    </View>
+  );
+});
+
 function Group({ group }: { group: DistributionGroup }) {
   const [expanded, setExpanded] = useState(false);
   const [showAll, setShowAll] = useState(false);
-  const theme = useTheme();
   // 隐藏区间后无行可显示的题目整题略过，题数与「显示全部」都以剩余题目为准。
-  const available =
-    group.layout === 'bars'
-      ? group.questions
-          .map((question) => ({ ...question, bins: scoreRangeRows(question.bins) }))
-          .filter((question) => question.bins.length)
-      : group.questions;
-  const questions = showAll ? available : available.slice(0, previewCount);
+  const available = useMemo(
+    () =>
+      group.layout === 'bars'
+        ? group.questions
+            .map((question) => ({ ...question, bins: scoreRangeRows(question.bins) }))
+            .filter((question) => question.bins.length)
+        : group.questions,
+    [group.layout, group.questions],
+  );
+  const renderQuestion = useCallback(
+    (question: DistributionGroup['questions'][number], index: number) => (
+      <DistributionRow
+        key={`${question.label}-${index}`}
+        question={question}
+        layout={group.layout}
+      />
+    ),
+    [group.layout],
+  );
+  const toggle = () => {
+    setExpanded((value) => !value);
+    setShowAll(false);
+  };
   return (
     <View style={{ gap: 8 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-        <Text variant="titleSmall">
-          {group.title}
-          {group.unitLabel === '' ? '' : ` · ${available.length}${group.unitLabel ?? '题'}`}
-        </Text>
+        <Pressable onPress={toggle} style={{ flex: 1 }}>
+          <Text variant="titleSmall" style={{ fontWeight: '600' }}>
+            {group.title}
+            {group.unitLabel === '' ? '' : ` · ${available.length}${group.unitLabel ?? '题'}`}
+          </Text>
+        </Pressable>
         <IconButton
           style={{ margin: 0 }}
           icon={expanded ? 'chevron-up' : 'chevron-down'}
           accessibilityLabel={`${expanded ? '收起' : '展开'}${group.title}`}
-          onPress={() => {
-            setExpanded((value) => !value);
-            setShowAll(false);
-          }}
+          onPress={toggle}
         />
       </View>
       {expanded && (
         <>
-          {questions.map((question, index) => (
-            <View
-              key={`${question.label}-${index}`}
-              style={{
-                gap: 6,
-                paddingBottom: 8,
-                borderBottomWidth: 0.5,
-                borderBottomColor: theme.colors.outlineVariant,
-              }}
-            >
-              <Text variant="labelMedium">{question.label}</Text>
-              {group.layout === 'options' ? (
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', rowGap: 8 }}>
-                  {optionColumns(question.bins).map((bin, binIndex) => (
-                    <View
-                      key={`${bin.label}-${binIndex}`}
-                      accessibilityLabel={`${question.label} ${bin.label} ${bin.value}${bin.highlight ? '，本人所在分数段' : ''}`}
-                      style={{ width: '20%', alignItems: 'center', paddingHorizontal: 2, gap: 2 }}
-                    >
-                      <Text variant="labelSmall">{bin.label}</Text>
-                      <Text variant="titleSmall" numberOfLines={1} adjustsFontSizeToFit>
-                        {bin.value}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
-              ) : (
-                <View style={{ gap: 8 }}>
-                  {question.bins.map((bin, binIndex) => (
-                    <View
-                      key={`${bin.label}-${binIndex}`}
-                      accessibilityLabel={`${question.label} ${bin.label} ${bin.value}${bin.highlight ? '，本人所在分数段' : ''}`}
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        gap: 8,
-                      }}
-                    >
-                      <Text
-                        variant="labelSmall"
-                        style={{
-                          width: '30%',
-                          color: bin.highlight ? theme.colors.primary : theme.colors.onSurface,
-                          fontWeight: bin.highlight ? '700' : undefined,
-                        }}
-                      >
-                        {bin.label}
-                      </Text>
-                      <View
-                        style={{
-                          flex: 1,
-                          height: 8,
-                          borderRadius: 4,
-                          backgroundColor: theme.colors.surfaceVariant,
-                        }}
-                      >
-                        {bin.percent !== undefined && (
-                          <View
-                            style={{
-                              width: `${bin.percent}%`,
-                              height: 8,
-                              borderRadius: 4,
-                              backgroundColor: bin.highlight
-                                ? theme.colors.primary
-                                : theme.colors.secondary,
-                            }}
-                          />
-                        )}
-                      </View>
-                      <Text
-                        variant="bodySmall"
-                        style={{ width: 64, textAlign: 'right', color: theme.colors.onSurface }}
-                        numberOfLines={1}
-                        adjustsFontSizeToFit
-                      >
-                        {bin.value}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
-              )}
-            </View>
-          ))}
-          {available.length > previewCount && (
+          <RowBatch items={available} renderItem={renderQuestion} />
+          {showAll && (
+            <ProgressiveRows items={available} start={rowBatchSize} renderItem={renderQuestion} />
+          )}
+          {available.length > rowBatchSize && (
             <Button compact onPress={() => setShowAll((value) => !value)}>
-              {showAll ? '仅显示前 10 题' : `显示全部 ${available.length} 题`}
+              {showAll ? `仅显示前 ${rowBatchSize} 题` : `显示全部 ${available.length} 题`}
             </Button>
           )}
         </>

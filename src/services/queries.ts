@@ -89,6 +89,7 @@ export function academicYearsQueryOptions(
             ? provider.getAcademicYears(session, { signal: requestSignal })
             : Promise.resolve([]),
         signal,
+        revision,
       ),
   });
 }
@@ -105,6 +106,7 @@ export function profilesQueryOptions(accountId: string, revision: string | undef
             ? provider.getProfiles(session, { signal: requestSignal })
             : provider.getProfile(session, { signal: requestSignal }).then((profile) => [profile]),
         signal,
+        revision,
       ),
   });
 }
@@ -118,14 +120,56 @@ export function examResultQueryOptions(
   return queryOptions({
     queryKey: accountQueryKeys.result(accountId, revision, examId, reportId),
     enabled: !!revision,
-    queryFn: ({ signal }) =>
-      withAccount(
+    queryFn: async ({ client, signal }) => {
+      const startedAt = Date.now();
+      const result = await withAccount(
         accountId,
         (provider, session, requestSignal) =>
           provider.getExamResult(session, examId, { signal: requestSignal, reportId }),
         signal,
-      ),
+        revision,
+      );
+      throwIfAborted(signal);
+      if (
+        revision &&
+        reportId === undefined &&
+        result.examId === examId &&
+        result.resolvedReportId
+      ) {
+        const key = accountQueryKeys.result(accountId, revision, examId, result.resolvedReportId);
+        const explicit = client.getQueryState(key);
+        // Keep explicit refreshes and results obtained while the default request was in flight.
+        if (
+          !explicit ||
+          (explicit.fetchStatus === 'idle' &&
+            !explicit.isInvalidated &&
+            explicit.status !== 'error' &&
+            explicit.dataUpdatedAt < startedAt)
+        ) {
+          client.setQueryData(key, result);
+        }
+      }
+      return result;
+    },
   });
+}
+
+// 总成绩查询已按自己的策略完成重试。把失败传给依赖方时保留错误类型，
+// 但不让科目和统计各自重新启动整条成绩请求，也不修改共享的原始错误。
+async function requiredExamResult(
+  client: QueryClient,
+  accountId: string,
+  revision: string | undefined,
+  examId: string,
+  reportId?: string,
+) {
+  try {
+    return await client.fetchQuery(examResultQueryOptions(accountId, revision, examId, reportId));
+  } catch (error) {
+    if (error instanceof ProviderError && error.retryable)
+      throw new ProviderError(error.code, error.message);
+    throw error;
+  }
 }
 
 export function subjectQueryOptions(
@@ -142,9 +186,7 @@ export function subjectQueryOptions(
     enabled: !!revision,
     queryFn: async ({ signal }): Promise<SubjectDetail> => {
       // The result query owns its signal so one consumer cannot cancel a shared request.
-      const result = await queryClient.fetchQuery(
-        examResultQueryOptions(accountId, revision, examId, reportId),
-      );
+      const result = await requiredExamResult(queryClient, accountId, revision, examId, reportId);
       throwIfAborted(signal);
       return withAccount(
         accountId,
@@ -176,6 +218,7 @@ export function subjectQueryOptions(
           return detail;
         },
         signal,
+        revision,
       );
     },
   });
@@ -190,8 +233,7 @@ type SubjectResourceFetcher<T> = (
 ) => Promise<T>;
 
 /**
- * 科目级附加资源的公共骨架：仅当 Provider 支持对应方法时才连带拉取成绩缓存；
- * 方法缺失时返回 fallback（能力探测在 queryFn 内，界面不感知平台差异）。
+ * 传入已缓存的同一份报告。资源需要科目元数据时，由 Provider 决定缺失时补查哪些接口。
  */
 function subjectResourceQueryOptions<T>(
   queryClient: QueryClient,
@@ -204,31 +246,40 @@ function subjectResourceQueryOptions<T>(
   subjectId: string,
   fallback: T,
   reportId?: string,
+  requireResult = false,
 ) {
   return queryOptions({
     queryKey,
     enabled: enabled && !!revision,
-    queryFn: ({ signal }): Promise<T> =>
-      withAccount(
+    queryFn: async ({ signal }): Promise<T> => {
+      // 统计和科目详情共享总成绩请求，在进入账号会话前等待，避免嵌套加锁。
+      const sharedResult = requireResult
+        ? await requiredExamResult(queryClient, accountId, revision, examId, reportId)
+        : undefined;
+      throwIfAborted(signal);
+      return withAccount(
         accountId,
         async (provider, session, requestSignal) => {
           const fetchResource = pick(provider);
           if (!fetchResource) return fallback;
-          const result = await queryClient.fetchQuery(
-            examResultQueryOptions(accountId, revision, examId, reportId),
-          );
           throwIfAborted(requestSignal);
-          return fetchResource(session, examId, subjectId, result, {
+          const result =
+            sharedResult ??
+            queryClient.getQueryData<ExamResult>(
+              accountQueryKeys.result(accountId, revision, examId, reportId),
+            );
+          return fetchResource.call(provider, session, examId, subjectId, result, {
             signal: requestSignal,
             reportId,
           });
         },
         signal,
-      ),
+        revision,
+      );
+    },
   });
 }
 
-/** 无水印/带水印答题卡查询的公共骨架：仅当 Provider 支持对应方法时才连带拉取成绩。 */
 function sheetQueryOptions(
   queryClient: QueryClient,
   accountId: string,
@@ -301,21 +352,39 @@ export function sheetArchiveQueryOptions(
               })
             : Promise.resolve(undefined),
         signal,
+        revision,
       ),
   });
 }
 
 /** 用户显式点击“恢复”后调用；平台侧写操作，不自动重试。 */
-export async function restoreSheetArchive(
-  accountId: string,
-  examId: string,
-  subjectId: string,
-): Promise<void> {
-  await withAccount(accountId, async (provider, session, signal) => {
-    if (!provider.restoreSheetArchive)
-      throw new ProviderError('UNSUPPORTED', '该平台不支持恢复归档图片');
-    await provider.restoreSheetArchive(session, examId, subjectId, { signal });
-  });
+export async function restoreSheetArchive({
+  accountId,
+  revision,
+  examId,
+  subjectId,
+}: {
+  accountId: string;
+  revision: string;
+  examId: string;
+  subjectId: string;
+}): Promise<void> {
+  const failure = await withAccount(
+    accountId,
+    async (provider, session, signal) => {
+      if (!provider.restoreSheetArchive)
+        throw new ProviderError('UNSUPPORTED', '该平台不支持恢复归档图片');
+      try {
+        await provider.restoreSheetArchive(session, examId, subjectId, { signal });
+      } catch (error) {
+        // 已发起的写请求由用户确认后再试，避免账号层恢复会话时自动重放。
+        return { error };
+      }
+    },
+    undefined,
+    revision,
+  );
+  if (failure) throw failure.error;
 }
 
 /** 带分数水印的答题卡（各题得分标注在图片上）；与无水印版使用独立的查询键，互不覆盖。 */
@@ -407,6 +476,7 @@ export function subjectStatisticsQueryOptions(
     subjectId,
     [],
     reportId,
+    true,
   );
 }
 
@@ -423,6 +493,7 @@ export function unclaimedExamsQueryOptions(accountId: string, revision: string |
             ? provider.getUnclaimedExams(session, { signal: requestSignal })
             : Promise.resolve([]),
         signal,
+        revision,
       ),
   });
 }

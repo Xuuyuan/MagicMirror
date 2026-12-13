@@ -435,6 +435,7 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
       { match: '/api/exam/plan/student/all', body: examListBody },
     ]);
     const exams = await provider.getExamList(freshSession());
+    expect(exams.hasNextPage).not.toBe(false);
     expect(exams).toEqual([
       { id: '111', name: '示例月考一', date: '2026-10-14', category: '常规考试', hasResult: true },
       { id: '112', name: '示例月考二', date: '2026-10-13', category: '区域考试' },
@@ -453,6 +454,33 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
       .filter((call) => call[0].includes('/api/exam/plan/student/all'))
       .at(-1)!;
     expect(new URL(second[0]).searchParams.get('pageNo')).toBe('2');
+  });
+
+  it('总数与返回行吻合时结束分页，偏移落在末页时不再补查下一页', async () => {
+    const firstPage = Array.from({ length: 20 }, (_, i) => ({ examId: i + 1, examName: '月考' }));
+    const secondPage = examListBody.data.exam;
+    const { provider, transport } = setup([
+      { match: 'pageNo=1', body: { status: 0, data: { exam: firstPage, totalCount: 22 } } },
+      { match: 'pageNo=2', body: { status: 0, data: { exam: secondPage, totalCount: 22 } } },
+    ]);
+    const session = freshSession();
+    const across = await provider.getExamList(session, { offset: 19 });
+    expect(across.map((item) => item.id)).toEqual(['20', '111', '112']);
+    expect(across.hasNextPage).toBe(false);
+    const last = await provider.getExamList(session, { offset: 21 });
+    expect(last.map((item) => item.id)).toEqual(['112']);
+    expect(last.hasNextPage).toBe(false);
+    expect(transport).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([undefined, 0, 1, 2.5])('总数为 %s 时不将两行短页判断为末页', async (totalCount) => {
+    const { provider } = setup([
+      {
+        match: 'pageNo=1',
+        body: { status: 0, data: { exam: examListBody.data.exam, totalCount } },
+      },
+    ]);
+    expect((await provider.getExamList(freshSession())).hasNextPage).toBeUndefined();
   });
 
   it('考试列表下拉刷新会重新请求，并让成绩定位看到刷新后的数据', async () => {
@@ -497,7 +525,7 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
 
     const session = freshSession();
     await provider.getExamList(session);
-    const first = await provider.getExamResult(session, '111');
+    const first = await provider.getExamResult(freshSession(), '111');
     expect(first.originalTotalScore).toBe(404.5);
     // 打开成绩不再重复请求考试列表，复用列表页已经取到的行。
     expect(listCalls()).toHaveLength(1);
@@ -526,6 +554,41 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
     const again = await provider.getExamResult(session, '111');
     expect(again.originalTotalScore).toBe(404.5);
     expect(listCalls()).toHaveLength(2);
+  });
+
+  it('重新读取会话后复用历史页，刷新首页时清除旧页，令牌变化、过期或登出后重新定位', async () => {
+    const list = '/api/exam/plan/student/all';
+    const firstPage = Array.from({ length: 20 }, (_, i) => ({ examId: i + 1, examName: '月考' }));
+    const { provider, transport } = setup([
+      { match: 'pageNo=1', body: { status: 0, data: { exam: firstPage } } },
+      { match: 'pageNo=2', body: examListBody },
+      { match: '/api/base/data/logout', body: { status: 0 } },
+      ...examReportRoutes(),
+    ]);
+    const pages = () =>
+      transport.mock.calls.flatMap(([input]) =>
+        String(input).includes(list) ? [new URL(String(input)).searchParams.get('pageNo')] : [],
+      );
+    await provider.getExamList(freshSession());
+    await provider.getExamList(freshSession(), { offset: 20 });
+    expect((await provider.getExamResult(freshSession(), '111')).originalTotalScore).toBe(404.5);
+    expect(pages()).toEqual(['1', '2']);
+    await provider.getExamList(freshSession());
+    await provider.getExamResult(freshSession(), '111');
+    expect(pages()).toEqual(['1', '2', '1', '2']);
+    await provider.getExamResult({ ...freshSession(), accessToken: 'different' }, '111');
+    expect(pages()).toHaveLength(6);
+    await provider.logout(freshSession());
+    await provider.getExamResult(freshSession(), '111');
+    expect(pages()).toHaveLength(8);
+    const later = Date.now() + 61_000;
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(later);
+    try {
+      await provider.getExamResult(freshSession(), '111');
+      expect(pages()).toHaveLength(10);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('未打开考试列表时直接查看成绩：列表只取一次，后续成绩复用', async () => {
@@ -595,6 +658,7 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
 
     expect(result.examName).toBe('示例区域考试');
     expect(result.reports).toEqual([{ id: '10', name: '示例类赋分(全体生)' }]);
+    expect(result.resolvedReportId).toBe('10');
     expect(result.totalScore).toBe(455);
     // 原始分只在赋分考试的列表 stat 上（官方文案“我的得分”），赋分为主分数。
     expect(result.originalTotalScore).toBe(404.5);
@@ -687,6 +751,7 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
       { match: '/api/analysis/data/monitor/exam/student/scoreRate', body: scoreRateBody },
     ]);
     const result = await provider.getExamResult(freshSession(), '111', { reportId: '11' });
+    expect(result.resolvedReportId).toBe('11');
     const calls = transport.mock.calls as unknown as [string, RequestInit][];
     const baseIndex = calls.find((call) => call[0].includes('/stat/baseIndex'))!;
     expect(new URL(baseIndex[0]).searchParams.get('statId')).toBe('11');
@@ -718,6 +783,47 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
     ]);
     const result = await provider.getExamResult(freshSession(), '111');
     expect(result.statistics?.map((stat) => stat.scope)).toEqual(['班级', '年级']);
+  });
+
+  it('切换到第二份报告后使用自身分数段，丢弃第一份报告的列表赋分和原始分', async () => {
+    const row = examListBody.data.exam[0];
+    const { provider } = setup([
+      {
+        match: '/api/exam/plan/student/all',
+        body: {
+          status: 0,
+          data: { totalCount: 1, exam: [{ ...row, stat: { ...row.stat, statId: 10 } }] },
+        },
+      },
+      {
+        match: '/weChat/all/schoolExamStat',
+        body: {
+          status: 0,
+          data: [
+            { statId: 10, statName: '报告一', statStatus: 1 },
+            { statId: 11, statName: '报告二', statStatus: 1 },
+          ],
+        },
+      },
+      { match: '/weChat/scoreRankInfo', body: { status: 0, data: { scoreRanking: [] } } },
+      {
+        match: '/school/scoreSection',
+        body: {
+          status: 0,
+          data: {
+            totalScore: 260,
+            fullMark: '400',
+            arrivalNumber: 50,
+            scoreSection: [],
+          },
+        },
+      },
+      ...examReportRoutes(),
+    ]);
+    const result = await provider.getExamResult(freshSession(), '111', { reportId: '11' });
+    expect(result.totalScore).toBe(260);
+    expect(result.maxTotalScore).toBe(400);
+    expect(result.originalTotalScore).toBeUndefined();
   });
 
   it('显示开关关闭分数时仍按实际数据下发总分', async () => {
@@ -782,6 +888,28 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
   });
 
   it('校内科考试：分数取自该科报告视图（statName → courseId）', async () => {
+    const readOtherQuestion = jest.fn(() => 'invalid answer-field');
+    const roster = {
+      status: 0,
+      data: {
+        student: [
+          {
+            studentId: '9999',
+            totalScore: 99,
+            questions: [
+              {
+                get questionNumber() {
+                  return readOtherQuestion();
+                },
+              },
+            ],
+          },
+          paperQuestionRoster.data.student[1],
+        ],
+      },
+    };
+    const courseRoute: Route = { match: '/weChat/courseInfo', body: courseInfoBody };
+    const paperRoute: Route = { match: '/weChat/paper/question', body: roster };
     const { provider, transport } = setup([
       ...loginRoutes(),
       {
@@ -818,7 +946,7 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
         match: '/weChat/info',
         body: { status: 0, data: { examId: 111, examName: '示例校考', examType: 2 } },
       },
-      { match: '/weChat/courseInfo', body: courseInfoBody },
+      courseRoute,
       { match: '/api/exam/display/student/get', body: { status: 0, data: { scoreSection: 1 } } },
       { match: '/api/exam/display/weixinDisplay', body: { status: 0, data: {} } },
       { match: '/weChat/scoreRankInfo', body: { status: 0, data: { originalVolumeStatus: 1 } } },
@@ -867,7 +995,7 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
           ],
         },
       },
-      { match: '/weChat/paper/question', body: paperQuestionRoster },
+      paperRoute,
     ]);
     const result = await provider.getExamResult(freshSession(), '111');
     // 分数段接口自带本人总分，官方口径优先于“各科合计”，因此不再提示推导来源。
@@ -902,6 +1030,30 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
       call[0].includes('/weChat/paper/question'),
     );
     expect(paperCalls).toHaveLength(2);
+    // 会话从设备存储重读后对象引用会变，同一学生仍可复用总览已校验的数据。
+    await expect(
+      provider.getSubjectDetail!(freshSession(), '111', '2:5', result),
+    ).resolves.toMatchObject({ subject: '物理', score: 5, maxScore: 10 });
+    const countPaperCalls = () =>
+      transport.mock.calls.filter(([url]) => String(url).includes('/weChat/paper/question')).length;
+    expect(countPaperCalls()).toBe(2);
+    expect(readOtherQuestion).not.toHaveBeenCalled();
+
+    const otherSession = freshSession();
+    otherSession.providerContext = { ...otherSession.providerContext, studentId: '9999' };
+    await expect(provider.getSubjectDetail!(otherSession, '111', '2:5')).rejects.toMatchObject({
+      code: 'UNKNOWN',
+    });
+    expect(countPaperCalls()).toBe(3);
+    expect(readOtherQuestion).toHaveBeenCalledTimes(1);
+
+    courseRoute.body = { status: 10057 };
+    paperRoute.body = { status: 10057 };
+    await expect(
+      provider.getSubjectDetail!(freshSession(), '111', '2:5', result),
+    ).rejects.toMatchObject({ code: 'RESTRICTED' });
+    expect(countPaperCalls()).toBe(4);
+
     const distribution = result.reportSections?.find(
       (section) => section.id === 'xiaolixueban-score-distribution',
     );
@@ -1114,6 +1266,64 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
     );
   });
 
+  it('单科缺少官方排名时保留班级与学校的预估区间', async () => {
+    const { provider } = setup([
+      { match: '/weChat/courseInfo', body: courseInfoBody },
+      { match: '/weChat/paper/question', body: paperQuestionRoster },
+      {
+        match: 'class/course/scoreSection',
+        body: {
+          status: 0,
+          data: [
+            {
+              courseId: 5,
+              participationNumber: 4,
+              scoreSection: [{ open: '0', close: '8', total: 3, cumulative: 4 }],
+            },
+          ],
+        },
+      },
+      {
+        match: 'school/course/scoreSection',
+        body: {
+          status: 0,
+          data: [
+            {
+              courseId: 5,
+              participationNumber: 40,
+              scoreSection: [{ open: '0', close: '8', total: 30, cumulative: 40 }],
+            },
+          ],
+        },
+      },
+    ]);
+    const detail = await provider.getSubjectDetail!(freshSession(), '111', '2:5');
+    expect(detail.statistics).toEqual([
+      { scope: '班级', rank: 2, rankMax: 4, estimate: true, participantCount: 4 },
+      { scope: '年级', rank: 11, rankMax: 40, estimate: true, participantCount: 40 },
+    ]);
+  });
+
+  it('逐题数据尚未返回时并行发起单科分析', async () => {
+    let waiting = false;
+    let overlap = false;
+    const transport = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/weChat/courseInfo')) return response(courseInfoBody);
+      if (url.includes('/weChat/paper/question')) {
+        waiting = true;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        waiting = false;
+        return response(paperQuestionRoster);
+      }
+      if (url.includes('/result/question/analysis')) overlap = waiting;
+      return response({ status: 0, data: {} });
+    };
+    const provider = createXiaolixuebanProvider({ transport, pollIntervalMs: 0 });
+    await provider.getSubjectDetail!(freshSession(), '111', '2:5');
+    expect(overlap).toBe(true);
+  });
+
   it('单科详情在整班数据中找不到本人时拒绝，不回退到其他同学', async () => {
     const { provider } = setup([
       ...loginRoutes(),
@@ -1206,6 +1416,45 @@ describe('小力学伴 Provider（无网络，虚构数据）', () => {
     await expect(
       mismatch.provider.getAnswerSheets!(freshSession(), '111', '2:5'),
     ).rejects.toMatchObject({ code: 'RESTRICTED' });
+  });
+
+  it.each([
+    ['持续生成', 200, 12, 'NETWORK'],
+    ['服务不可用', 503, 2, 'NETWORK'],
+    ['登录失效', 401, 1, 'SESSION_EXPIRED'],
+  ] as const)('答题卡轮询%s时不自动重建任务', async (_, status, attempts, code) => {
+    const start = '/api/exam/answerCard/view/student/async';
+    const poll = '/api/common/my/async';
+    const { provider, transport } = setup([
+      { match: '/weChat/courseInfo', body: courseInfoBody },
+      { match: start, body: { status: 0, data: { uuid: 'task-1' } } },
+      { match: poll, status, body: { status: 0, data: { status: 10 } } },
+    ]);
+    await expect(provider.getAnswerSheets!(freshSession(), '111', '2:5')).rejects.toMatchObject({
+      code,
+      retryable: false,
+    });
+    const calls = transport.mock.calls.map(([input]) => new URL(String(input)));
+    expect(calls.filter((url) => url.pathname === start)).toHaveLength(1);
+    expect(calls.filter((url) => url.pathname === poll)).toHaveLength(attempts);
+  });
+
+  it('轮询瞬时失败只重试同一任务，并允许用户主动再取', async () => {
+    let tasks = 0;
+    const ids: (string | null)[] = [];
+    const transport = async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/courseInfo')) return response(courseInfoBody);
+      if (url.pathname.endsWith('/student/async'))
+        return response({ status: 0, data: { uuid: `task-${++tasks}` } });
+      ids.push(url.searchParams.get('uuid'));
+      if (ids.length === 1) return response(null, { status: 503 });
+      return response({ status: 0, data: { status: 40, data: null } });
+    };
+    const provider = createXiaolixuebanProvider({ transport, pollIntervalMs: 0 });
+    await provider.getAnswerSheets!(freshSession(), '111', '2:5');
+    await provider.getAnswerSheets!(freshSession(), '111', '2:5');
+    expect(ids).toEqual(['task-1', 'task-1', 'task-2']);
   });
 
   it('注销撤销本地会话并调用官方注销接口', async () => {

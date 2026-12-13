@@ -4,6 +4,7 @@ import AccountEdit from '../../app/account-edit';
 import { accountStorage } from '../storage/accounts';
 import { authenticateAccount } from '../services/accounts';
 import { takeWebLoginCredentials } from '../services/web-login-draft';
+import { backOrHome } from '../ui';
 
 type Root = { render: (element: ReactNode) => void; unmount: () => void };
 const { createRoot } = jest.requireActual<{ createRoot: (element: Element) => Root }>(
@@ -15,6 +16,7 @@ let mockId: string | undefined;
 const mockSave = jest.fn();
 const mockPush = jest.fn();
 jest.mock('expo-router', () => ({
+  useFocusEffect: jest.requireActual('react').useEffect,
   useLocalSearchParams: () => ({ id: mockId }),
   router: { push: (...args: unknown[]) => mockPush(...args) },
 }));
@@ -36,13 +38,13 @@ jest.mock('../providers/registry', () => {
   return {
     providerRegistry: {
       get: (id: string) => providers.find((provider) => provider.metadata.id === id),
-      list: () => providers,
+      catalog: new Map(providers.map(({ metadata }) => [metadata.id, metadata])),
     },
   };
 });
 jest.mock('react-native', () => ({
   View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  useWindowDimensions: () => ({ width: 390 }),
+  BackHandler: { addEventListener: () => ({ remove: () => {} }) },
 }));
 jest.mock('../ui', () => ({
   Screen: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -89,37 +91,27 @@ jest.mock('react-native-paper', () => {
   }) {
     return <button onClick={onPress}>{accessibilityLabel}</button>;
   };
-  const Menu = ({
-    anchor,
-    visible,
-    children,
-  }: {
-    anchor: ReactNode;
-    visible: boolean;
-    children: ReactNode;
-  }) => (
-    <div>
-      {anchor}
-      {visible && children}
-    </div>
-  );
-  Menu.Item = function MenuItem({ title, onPress }: { title: string; onPress: () => void }) {
-    return <button onClick={onPress}>{title}</button>;
-  };
   return {
     TextInput,
-    Menu,
+    Menu: {
+      Item: ({ title, onPress }: { title: string; onPress: () => void }) => (
+        <button onClick={onPress}>{title}</button>
+      ),
+    },
+    useTheme: () => ({ colors: {} }),
     Text: ({ children }: { children: ReactNode }) => <span>{children}</span>,
     Button: ({
       children,
+      accessibilityState,
       disabled,
       onPress,
     }: {
       children: ReactNode;
+      accessibilityState?: { expanded?: boolean };
       disabled?: boolean;
       onPress: () => void;
     }) => (
-      <button disabled={disabled} onClick={onPress}>
+      <button aria-expanded={accessibilityState?.expanded} disabled={disabled} onClick={onPress}>
         {children}
       </button>
     ),
@@ -174,6 +166,8 @@ it.each([undefined, 'miniapp'])(
     await click('登录并保存');
     expect(authenticateAccount).toHaveBeenLastCalledWith(
       expect.objectContaining({ loginMethod: loginMethod ?? 'app', password: '' }),
+      expect.any(Function),
+      expect.any(AbortSignal),
     );
     await click(loginMethod === 'miniapp' ? '官方APP登录' : '小程序登录');
     expect(input('密码')).toBeNull();
@@ -183,6 +177,8 @@ it.each([undefined, 'miniapp'])(
         loginMethod: loginMethod === 'miniapp' ? 'app' : 'miniapp',
         password: '',
       }),
+      expect.any(Function),
+      expect.any(AbortSignal),
     );
   },
 );
@@ -192,13 +188,21 @@ it('切换离开七天平台时隐藏并清除登录通道', async () => {
     .mocked(accountStorage.load)
     .mockResolvedValue({ ...saved, revision: 'r1', providerId: 'septnet', loginMethod: 'miniapp' });
   await render();
+  expect(button('septnet').getAttribute('aria-expanded')).toBe('false');
+  await click('septnet');
+  expect(button('septnet').getAttribute('aria-expanded')).toBe('true');
+  await click('septnet');
+  expect(container.textContent).not.toContain('other');
   await click('septnet');
   await click('other');
+  expect(button('other').getAttribute('aria-expanded')).toBe('false');
   expect(container.textContent).not.toContain('小程序登录');
   await fill('密码', 'fictional-password');
   await click('登录并保存');
   expect(authenticateAccount).toHaveBeenLastCalledWith(
     expect.objectContaining({ providerId: 'other', loginMethod: undefined }),
+    expect.any(Function),
+    expect.any(AbortSignal),
   );
 });
 function input(label: string) {
@@ -239,7 +243,9 @@ it('shows saved status and cancels replacement without submitting the discarded 
   expect(input('密码')).toBeNull();
   await click('登录并保存');
   expect(authenticateAccount).toHaveBeenCalledWith(
-    expect.objectContaining({ id: saved.id, password: '' }),
+    expect.objectContaining({ id: saved.id, expectedRevision: 'r1', password: '' }),
+    expect.any(Function),
+    expect.any(AbortSignal),
   );
 });
 
@@ -264,7 +270,29 @@ it('submits the newly entered password during replacement', async () => {
   await click('登录并保存');
   expect(authenticateAccount).toHaveBeenCalledWith(
     expect.objectContaining({ password: 'fictional-replacement-password' }),
+    expect.any(Function),
+    expect.any(AbortSignal),
   );
+});
+
+it('leaving the edit screen before login finishes cancels the attempt and suppresses navigation', async () => {
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  jest.mocked(authenticateAccount).mockImplementationOnce(async () => {
+    await pending;
+    return { ...saved, revision: 'r2' };
+  });
+  await render();
+  await click('登录并保存');
+  const [, , signal] = jest.mocked(authenticateAccount).mock.calls[0];
+  expect(signal?.aborted).toBe(false);
+
+  await act(async () => root.render(null));
+  expect(signal?.aborted).toBe(true);
+  await act(async () => finish());
+  expect(backOrHome).not.toHaveBeenCalled();
 });
 
 it('requires credentials before official login and hands them off without route secrets', async () => {

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { AuthSession } from '@/src/domain/models';
 import { deleteSecureItem, getSecureItem, setSecureItem } from './secure';
 const key = (providerId: string) => `magicmirror.session.${providerId}`;
+export const legacyMigrationKey = 'magicmirror.migrated-sessions.v1';
 export const sessionSchema = z.object({
   providerId: z.string(),
   accountId: z.string(),
@@ -11,7 +12,9 @@ export const sessionSchema = z.object({
 });
 export const sessionStorage = {
   async save(session: AuthSession) {
-    await setSecureItem(key(session.providerId), JSON.stringify(sessionSchema.parse(session)));
+    const value = JSON.stringify(sessionSchema.parse(session));
+    await deleteSecureItem(legacyMigrationKey);
+    await setSecureItem(key(session.providerId), value);
   },
   async load(providerId: string) {
     const value = await getSecureItem(key(providerId));

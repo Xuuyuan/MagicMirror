@@ -15,6 +15,8 @@ export function formatGradeLabel(
   percentile: string | undefined,
   mode: GradeDisplayMode,
 ): string | undefined {
+  if (grade?.trim() === '-') grade = undefined;
+  if (percentile?.trim() === '-') percentile = undefined;
   if (providerId === 'septnet') {
     if (mode === 'none') return undefined;
     if (mode === 'grade') return grade || undefined;

@@ -9,6 +9,7 @@ import { ProviderError, type LocalAccount } from '@/src/domain/models';
 import { beginWebLogin, isAllowedLoginUrl } from '@/src/services/web-login';
 import { takeWebLoginCredentials } from '@/src/services/web-login-draft';
 import { invalidateAccountQueries } from '@/src/services/accounts';
+import { radius } from '@/src/theme';
 import { Screen, Header, LoadingState, backOrHome } from '@/src/ui';
 
 type Attempt = Awaited<ReturnType<typeof beginWebLogin>>;
@@ -28,8 +29,10 @@ export default function OfficialLogin() {
   const [generation, setGeneration] = useState(0);
   const credentials = useRef<ReturnType<typeof takeWebLoginCredentials>>(undefined);
   const mounted = useRef(true);
+  const scope = useRef<object | undefined>(undefined);
   useEffect(() => {
     mounted.current = true;
+    scope.current = {};
     let current: Attempt | undefined;
     let cancelled = false;
     const controller = new AbortController();
@@ -62,6 +65,7 @@ export default function OfficialLogin() {
     return () => {
       cancelled = true;
       mounted.current = false;
+      scope.current = undefined;
       controller.abort();
       current?.cancel();
     };
@@ -81,35 +85,40 @@ export default function OfficialLogin() {
     }
   }
   async function save(replaceStudent = false) {
-    if (!attempt || busy) return;
+    const current = scope.current;
+    if (!attempt || busy || !current) return;
+    const isActive = () => scope.current === current;
     setBusy(true);
     setError('');
     try {
       const account = await attempt.commit({ replaceStudent });
       invalidateAccountQueries(queryClient, account.id);
       await reload();
-      await switchAccount(account.id);
-      router.replace('/');
+      if (!isActive()) return;
+      await switchAccount(account.id, isActive);
+      if (isActive()) router.replace('/');
     } catch (failure) {
-      if (mounted.current)
+      if (isActive())
         setError(
           failure instanceof ProviderError ? failure.message : '登录验证或安全存储失败，请重试',
         );
     } finally {
-      if (mounted.current) setBusy(false);
+      if (isActive()) setBusy(false);
     }
   }
   return (
     <Screen>
       <Header title="官方网页登录" back />
-      <View style={{ padding: 12, gap: 8 }}>
-        <Text>
+      <View style={{ padding: 14, gap: 10 }}>
+        <Text variant="bodySmall" style={{ opacity: 0.75, lineHeight: 18 }}>
           账号密码将自动填充到官方页面，请手动提交登录并完成验证。登录后请核对当前学生，再确认保存。
         </Text>
         {error ? (
           <>
             <Text accessibilityRole="alert">{error}</Text>
             <Button
+              mode="outlined"
+              style={{ borderRadius: radius.md }}
               disabled={busy || !draft}
               onPress={() => {
                 attempt?.cancel();
@@ -127,7 +136,9 @@ export default function OfficialLogin() {
           <>
             {attempt?.requiresStudentReplacement ? (
               <>
-                <Text variant="titleMedium">检测到学生变化</Text>
+                <Text variant="titleMedium" style={{ fontWeight: '700' }}>
+                  检测到学生变化
+                </Text>
                 <Text>
                   原学生：{attempt.previousProfile?.displayName}
                   {attempt.previousProfile?.schoolName
@@ -144,7 +155,9 @@ export default function OfficialLogin() {
                   {candidate.selectedProfile?.grade ? ` · ${candidate.selectedProfile.grade}` : ''}
                   {`（ID：${candidate.selectedProfile?.id}）`}
                 </Text>
-                <Text>确认后将替换此账号的学生，清除原学生的本地缓存并重置学年设置。</Text>
+                <Text variant="bodySmall" style={{ opacity: 0.75 }}>
+                  确认后将替换此账号的学生，清除原学生的本地缓存并重置学年设置。
+                </Text>
               </>
             ) : (
               <Text>
@@ -156,6 +169,7 @@ export default function OfficialLogin() {
             )}
             <Button
               mode="contained"
+              style={{ borderRadius: radius.md }}
               disabled={busy}
               loading={busy}
               onPress={() => {
@@ -168,6 +182,8 @@ export default function OfficialLogin() {
         ) : null}
         {busy ? <Text>正在验证或保存会话…</Text> : null}
         <Button
+          mode="outlined"
+          style={{ borderRadius: radius.md }}
           disabled={busy}
           onPress={() => {
             attempt?.cancel();

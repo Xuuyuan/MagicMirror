@@ -7,15 +7,13 @@ import {
 
 it('records complete request and response bodies and Cookie headers only in debug mode', async () => {
   const url = 'https://example.invalid/report?examId=fictional-exam';
-  const body = JSON.stringify({ score: 123, token: 'fictional-token' });
-  const transport = jest.fn(
-    async () =>
-      ({
-        status: 200,
-        headers: new Headers({ 'set-cookie': 'session=fictional-response' }),
-        clone: () => ({ text: async () => body }),
-      }) as Response,
-  );
+  const body = JSON.stringify({ score: 123, token: 'fictional-token', detail: 'x'.repeat(4096) });
+  const rawResponse = new Response(body, {
+    status: 200,
+    headers: { 'content-type': 'application/json', 'set-cookie': 'session=fictional-response' },
+  });
+  const clone = jest.spyOn(rawResponse, 'clone');
+  const transport = jest.fn(async () => rawResponse);
   const init = {
     method: 'POST',
     headers: { Cookie: 'session=fictional-request' },
@@ -26,20 +24,30 @@ it('records complete request and response bodies and Cookie headers only in debu
     setDiagnosticDebugMode(false);
     await requestWithTimeout(transport, url, init);
     expect(diagnosticSnapshot()).toEqual([]);
+    expect(clone).not.toHaveBeenCalled();
     setDiagnosticDebugMode(true);
     const response = await requestWithTimeout(transport, url, init);
     expect(diagnosticSnapshot()).toEqual([
       expect.objectContaining({
+        endpoint: url,
         request: {
           url,
           method: 'POST',
           headers: { cookie: 'session=fictional-request' },
           body: init.body,
         },
-        response: { status: 200, headers: { 'set-cookie': 'session=fictional-response' }, body },
+        response: {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'set-cookie': 'session=fictional-response',
+          },
+          body,
+        },
       }),
     ]);
-    expect(response).toBe(await transport.mock.results[1].value);
+    expect(response).toBe(rawResponse);
+    expect(response.bodyUsed).toBe(false);
   } finally {
     clearDiagnostics();
     setDiagnosticDebugMode(false);

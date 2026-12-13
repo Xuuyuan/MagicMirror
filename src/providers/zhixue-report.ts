@@ -222,6 +222,18 @@ export function zhixueTrendSections(
     ];
   });
   if (!groups.length) return [];
+  const trendNotes = groups.flatMap((group) => group.notes);
+  const bands = data.levelList;
+  if (
+    data.scoreLevelType === 'score' &&
+    bands?.length &&
+    bands.every((band) => band.name && band.lowBound < band.upperBound)
+  ) {
+    trendNotes.push(
+      '等第区间（平台提供）：' +
+        bands.map((band) => `${band.name} ${band.lowBound}–${band.upperBound}`).join(' · '),
+    );
+  }
   return [
     {
       id: 'zhixue-trend',
@@ -236,7 +248,7 @@ export function zhixueTrendSections(
           label: label === '等级' ? '等第' : label === '统计人数' ? '人数' : label,
         })),
       })),
-      notes: groups.flatMap((group) => group.notes),
+      notes: trendNotes,
       collapseNotes: true,
       notesPosition: 'before-items',
       items: [...exams.values()]

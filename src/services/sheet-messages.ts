@@ -21,3 +21,5 @@ export function archivedSheetRestoringText(remainingSeconds?: number): string {
 export const archivedSheetStateUnavailableMessage =
   '暂时无法确认该考试图片的归档状态，请稍后重新获取。';
 export const sheetImageFailureMessage = '图片无法加载或与作答区域不匹配，请关闭后重新获取。';
+export const missingPaperImagesMessage =
+  '原卷为联考/学校管理员上传。\n若管理员未上传，无法在此查看。';

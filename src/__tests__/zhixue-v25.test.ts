@@ -1,12 +1,12 @@
 import {
   balanceSection,
   v25Trend,
-  v25Questions,
+  v25QuestionReport,
   resolveReportPlan,
+  paperReportPlan,
   v25Sections,
   normalizeV25Sheet,
   v25MetricTrend,
-  v25AverageScore,
 } from '../providers/zhixue-v25';
 import { ProviderError } from '../domain/models';
 
@@ -23,6 +23,34 @@ const plan = {
   modules: ['completeReportMain_v2025', 'examLevelTrend_v2025', 'examSubjectBalance_v2025'],
   permissions,
 };
+it('单科配置并行获取权限和模块，并保留权限失败', async () => {
+  const denied = new ProviderError('RESTRICTED', '无权限');
+  const request = jest.fn(async (path: string) => {
+    if (path.endsWith('Permission')) throw denied;
+    return [{ code: 'topicAnswerSituation_v2025' }];
+  });
+  const pending = paperReportPlan(request, plan, 'exam');
+  expect(request).toHaveBeenCalledTimes(2);
+  await expect(pending).rejects.toBe(denied);
+});
+it.each(['SESSION_EXPIRED', 'RESTRICTED', 'INVALID_CREDENTIALS'] as const)(
+  '单科权限查询断网时保留模块返回的 %s',
+  async (code) => {
+    const denied = new ProviderError(code, '授权失败');
+    const request = jest.fn(async (path: string) => {
+      if (path.endsWith('Permission')) throw new ProviderError('NETWORK', '断网', true);
+      throw denied;
+    });
+    await expect(paperReportPlan(request, plan, 'exam')).rejects.toBe(denied);
+  },
+);
+it('取消单科配置查询优先于并发授权错误', async () => {
+  const controller = new AbortController();
+  const request = jest.fn().mockRejectedValue(new ProviderError('RESTRICTED', '无权限'));
+  const pending = paperReportPlan(request, plan, 'exam', controller.signal);
+  controller.abort();
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+});
 it('sums complete top-level school averages without dividing by the question count or summing children', () => {
   const raw = {
     answerInfoDTOList: [
@@ -30,19 +58,21 @@ it('sums complete top-level school averages without dividing by the question cou
       { topicNumber: 2, dispTitle: '2', gradeAvgScore: 0.104 },
     ],
   };
-  expect(v25AverageScore(raw)).toBe(0.21);
+  expect(v25QuestionReport(raw).averageScore).toBe(0.21);
   expect(
-    v25AverageScore({ answerInfoDTOList: [{ topicNumber: 1, dispTitle: '1', gradeAvgScore: 0 }] }),
+    v25QuestionReport({ answerInfoDTOList: [{ topicNumber: 1, dispTitle: '1', gradeAvgScore: 0 }] })
+      .averageScore,
   ).toBe(0);
   expect(
-    v25AverageScore({
+    v25QuestionReport({
       answerInfoDTOList: [...raw.answerInfoDTOList, { topicNumber: 3, dispTitle: '3' }],
-    }),
+    }).averageScore,
   ).toBeUndefined();
   expect(
-    v25AverageScore({ answerInfoDTOList: [raw.answerInfoDTOList[0], raw.answerInfoDTOList[0]] }),
+    v25QuestionReport({ answerInfoDTOList: [raw.answerInfoDTOList[0], raw.answerInfoDTOList[0]] })
+      .averageScore,
   ).toBeUndefined();
-  expect(v25AverageScore({ answerInfoDTOList: [] })).toBeUndefined();
+  expect(v25QuestionReport({ answerInfoDTOList: [] }).averageScore).toBeUndefined();
 });
 it('does not load the removed subject-level knowledge and level-trend cards', async () => {
   const request = jest.fn();
@@ -150,12 +180,57 @@ it('does not request a disabled level trend or invent class ranks', async () => 
   expect(result[0].radar).toBeDefined();
   expect(result[0].highlights).toBeUndefined();
 });
-it('preserves zero question scores and matches sheet metadata by topic ID', () => {
-  const questions = v25Questions(
+
+it('loads authorized reports concurrently and keeps display and fallback order', async () => {
+  let active = 0;
+  let peak = 0;
+  const request = jest.fn(async (path: string) => {
+    peak = Math.max(peak, ++active);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    active--;
+    if (path === 'exam/getLevelTrend') return { list: [{ dataList: [] }] };
+    if (path === 'exam/getStandardTrend') throw new ProviderError('NETWORK', 'fictional');
+    if (path === 'exam/getScoreRateTrend') throw new ProviderError('RESTRICTED', 'fictional');
+    return { list: [{ subjectName: '虚构语文', thisLevel: 1, mediumLevel: 0 }] };
+  });
+  const opened = {
+    ...plan,
+    permissions: { ...permissions, showScoreRateTrendFlag: true, myScoringRate: true },
+  };
+  const context = {
+    examId: 'fictional',
+    start: '1',
+    end: '2',
+    setLevel: true,
+    standard: true,
+    subjectCount: 3,
+  };
+  const sections = await v25Sections(request, opened, context);
+  expect(peak).toBe(4);
+  expect(sections.map((section) => section.id)).toEqual([
+    'zhixue-v25-level-trend',
+    'zhixue-v25-unavailable-1',
+    'zhixue-subject-balance',
+  ]);
+
+  request.mockRejectedValueOnce(new ProviderError('SESSION_EXPIRED', 'fictional'));
+  await expect(v25Sections(request, opened, context)).rejects.toMatchObject({
+    code: 'SESSION_EXPIRED',
+  });
+
+  const controller = new AbortController();
+  const pending = v25Sections(request, opened, context, controller.signal);
+  controller.abort();
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+});
+
+it('preserves zero question scores and matches the first sheet record by topic ID', () => {
+  const { questions } = v25QuestionReport(
     { answerInfoDTOList: [{ topicNumber: 2, dispTitle: '2', score: 0, standardScore: 4 }] },
     [
       { id: '1', label: '1', kind: 'subjective' },
       { id: '2', label: '2', kind: 'objective', myAnswer: 'B' },
+      { id: '2', label: '2', kind: 'objective', myAnswer: 'D' },
     ],
   );
   expect(questions).toEqual([

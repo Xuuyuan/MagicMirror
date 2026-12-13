@@ -1,17 +1,25 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ScrollView, View } from 'react-native';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocalSearchParams } from 'expo-router';
+import * as Crypto from 'expo-crypto';
 import { Text } from 'react-native-paper';
 import { WebView } from 'react-native-webview';
 import { useAccounts } from '@/src/accounts-context';
 import { ProviderError } from '@/src/domain/models';
 import { providerRegistry } from '@/src/providers/registry';
-import { withAccount } from '@/src/services/accounts';
-import { accountStorage } from '@/src/storage/accounts';
+import {
+  invalidateAccountQueries,
+  renewHaofenshuH5Session,
+  withAccount,
+} from '@/src/services/accounts';
+import { isAllowedLoginUrl } from '@/src/services/web-login';
 import { recordWebViewMessage } from '@/src/services/diagnostics';
 import { useAppStore } from '@/src/state/app';
 import { Screen, Header, Card, ErrorCard, LoadingState, backOrHome } from '@/src/ui';
+
+const officialOrigin = 'https://mobile.haofenshu.com';
+const isOfficialPage = (url: string) => isAllowedLoginUrl(url, [officialOrigin]);
 
 // 官方 WebJsInterface/CommonJsInterface 暴露给 H5 的桥接方法名（反编译 com/yunxiao/hfs/h5/WebJsInterface.java）。
 // 原型只实现数据类方法，其余用空实现兜底：页面直接调用未定义方法会抛 TypeError 并中断页面脚本。
@@ -107,20 +115,26 @@ const officialBridgeMethods = [
 function webViewScript(
   userInfo: Record<string, unknown>,
   cookie: string,
-  debug: boolean,
   loginMode: boolean,
+  bridgeId: string,
+  debug: boolean,
 ): string {
   const userInfoJson = JSON.stringify(userInfo).replace(/</g, '\\u003c');
   const cookieJson = JSON.stringify(cookie).replace(/</g, '\\u003c');
   const stubNamesJson = JSON.stringify(officialBridgeMethods);
-  const debugJson = JSON.stringify(debug);
   return `(function() {
+    if (window.top !== window || location.origin !== ${JSON.stringify(officialOrigin)} || window.__hfsProbe) return;
     var info = ${userInfoJson};
     var cookie = ${cookieJson};
-    var debug = ${debugJson};
     var loginMode = ${JSON.stringify(loginMode)};
+    var debug = ${JSON.stringify(debug)};
     function post(payload) {
-      try { if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage(JSON.stringify(payload)); } catch (e) {}
+      try {
+        if (window.ReactNativeWebView) {
+          payload.bridgeId = ${JSON.stringify(bridgeId)};
+          window.ReactNativeWebView.postMessage(JSON.stringify(payload));
+        }
+      } catch (e) {}
     }
     function isLoginResponse(url) {
       try { var target = new URL(String(url), location.href); return target.origin === 'https://hfs-be.yunxiao.com' && target.pathname === '/v2/users/sessions'; } catch (e) { return false; }
@@ -151,7 +165,9 @@ function webViewScript(
       try {
         var parsed = JSON.parse(text);
         var student = parsed && parsed.linkedStudent ? parsed.linkedStudent : null;
-        post({ kind: 'bridge', name: 'getUserInfo', hasLinkedStudent: !!student, isVirtual: student ? student.isVirtual : null, isVirtualType: student ? typeof student.isVirtual : 'none' });
+        var value = student && student.isVirtual;
+        var isVirtual = value === 2 || value === '2' ? value : value == null ? null : 'other';
+        post({ kind: 'bridge', name: 'getUserInfo', hasLinkedStudent: !!student, isVirtual: isVirtual });
       } catch (e) {}
       return text;
     };
@@ -164,57 +180,59 @@ function webViewScript(
         if (typeof window.HFS.setWebCookie === 'function') window.HFS.setWebCookie({ isUserLogin: true });
       }, 0);
     };
-    // 页面自身发出的请求（uni.request 走 XHR）默认只上报摘要；调试模式额外保留完整请求与响应，供用户主动复制。
+    // 页面探针默认上报摘要，调试模式下额外记录完整请求与响应。
     if (!window.__hfsProbe) {
       window.__hfsProbe = true;
       function describe(u) {
         try {
           var target = new URL(String(u), location.href);
           if (target.hostname === 'hfs-be.yunxiao.com') {
-            var routes = { '/v2/users/sessions': 'login', '/v2/users/shengya-token': 'shengya-token', '/v2/user-center/user-snapshot': 'profile', '/v2/config/school/hidden-config': 'hidden-config', '/v2/practices/weak-knowledges': 'weak-knowledges', '/v4/exam/archives': 'archives', '/v4/exam/home-page': 'home-page' };
-            return 'https://hfs-be.yunxiao.com/' + (routes[target.pathname] || (/^\\/v[34]\\/exam\\//.test(target.pathname) ? 'exam-detail' : 'other' + target.pathname));
+            var routes = ['/v2/users/sessions', '/v2/users/shengya-token', '/v2/user-center/user-snapshot', '/v2/config/school/hidden-config', '/v2/practices/weak-knowledges', '/v4/exam/archives', '/v4/exam/home-page'];
+            if (routes.indexOf(target.pathname) !== -1) return target.origin + target.pathname;
+            if (/^\\/v[34]\\/exam\\//.test(target.pathname)) return target.origin + '/v4/exam/';
           }
-          return target.hostname + target.pathname;
+          return target.origin;
         } catch (e) { return 'invalid'; }
+      }
+      function debugNet(url, method, requestHeaders, requestBody, status, responseHeaders, responseBody) {
+        var endpoint = new URL(String(url), location.href).href;
+        post({ kind: 'debug-net', endpoint: endpoint,
+          request: { url: endpoint, method: method, headers: requestHeaders, body: requestBody },
+          response: { status: status, headers: responseHeaders, body: responseBody } });
       }
       var origOpen = XMLHttpRequest.prototype.open, origSend = XMLHttpRequest.prototype.send;
       var origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
-      XMLHttpRequest.prototype.open = function(m, u) { this.__hfsMethod = String(m || 'GET'); this.__hfsUrl = String(u || ''); this.__hfsHeaderNames = []; return origOpen.apply(this, arguments); };
+      XMLHttpRequest.prototype.open = function(m, u) { this.__hfsMethod = String(m || 'GET'); this.__hfsUrl = String(u || ''); this.__hfsToken = null; if (debug) this.__hfsDebugHeaders = {}; return origOpen.apply(this, arguments); };
       XMLHttpRequest.prototype.setRequestHeader = function(name, value) {
-        try { this.__hfsHeaderNames.push(String(name).toLowerCase()); this.__hfsHeaders = this.__hfsHeaders || {}; this.__hfsHeaders[String(name)] = String(value); } catch (e) {}
+        if (loginMode && String(name).toLowerCase() === 'hfs-token') this.__hfsToken = String(value);
+        if (debug && this.__hfsDebugHeaders) this.__hfsDebugHeaders[String(name)] = String(value);
         return origSetHeader.apply(this, arguments);
       };
       XMLHttpRequest.prototype.send = function(body) {
         var xhr = this;
         xhr.addEventListener('loadend', function() {
-          var code, risk = false;
+          var code, parsed, risk = false;
           try {
-            var parsed = JSON.parse(String(xhr.responseText || 'null'));
+            parsed = JSON.parse(String(xhr.responseText || 'null'));
             if (parsed && typeof parsed === 'object') {
               if (typeof parsed.code === 'number' || typeof parsed.code === 'string') code = Number(parsed.code);
               risk = typeof parsed.msg === 'string' && /锁定|风险/.test(parsed.msg);
             }
           } catch (e) {}
-          post({ kind: 'net', method: xhr.__hfsMethod || 'GET', endpoint: describe(xhr.__hfsUrl), status: xhr.status, code: code, risk: risk,
-            headers: (xhr.__hfsHeaderNames || []).join(',') });
+          post({ kind: 'net', method: xhr.__hfsMethod || 'GET', endpoint: describe(xhr.__hfsUrl), status: xhr.status, code: code, risk: risk });
           if (debug) {
-            var responseHeaders = {};
-            try { (xhr.getAllResponseHeaders() || '').trim().split(/[\\r\\n]+/).forEach(function(line) { var parts = line.split(': '); if (parts.length > 1) responseHeaders[parts.shift()] = parts.join(': '); }); } catch (e) {}
-            post({ kind: 'debug-net', endpoint: xhr.__hfsUrl || '', request: { url: xhr.__hfsUrl || '', method: xhr.__hfsMethod || 'GET', headers: xhr.__hfsHeaders || {}, body: body === undefined ? undefined : String(body) }, response: { status: xhr.status, headers: responseHeaders, body: String(xhr.responseText || '') } });
-          }
-          if (loginMode && isLoginResponse(xhr.__hfsUrl)) {
             try {
-              var loginBody = JSON.parse(String(xhr.responseText || 'null'));
-              var loginToken = loginBody && loginBody.data && typeof loginBody.data.token === 'string' ? loginBody.data.token : null;
-              if (xhr.status === 200 && Number(loginBody.code) === 0 && loginToken) post({ kind: 'login-token', token: loginToken });
+              var responseHeaders = {};
+              (xhr.getAllResponseHeaders() || '').trim().split(/[\\r\\n]+/).forEach(function(line) { var parts = line.split(': '); if (parts.length > 1) responseHeaders[parts.shift()] = parts.join(': '); });
+              debugNet(xhr.__hfsUrl, xhr.__hfsMethod || 'GET', xhr.__hfsDebugHeaders || {}, body == null ? undefined : String(body), xhr.status, responseHeaders, String(xhr.responseText || ''));
             } catch (e) {}
+          }
+          if (loginMode && isLoginResponse(xhr.__hfsUrl) && isLoginResponse(xhr.responseURL)) {
+            var loginToken = parsed && parsed.data && typeof parsed.data.token === 'string' ? parsed.data.token : null;
+            if (xhr.status === 200 && code === 0 && loginToken) post({ kind: 'login-token', token: loginToken });
           }
           if (loginMode && isExamDetailResponse(xhr.__hfsUrl)) {
-            try {
-              var detailBody = JSON.parse(String(xhr.responseText || 'null'));
-              var detailToken = requestToken(xhr.__hfsHeaders);
-              postSessionToken(xhr.__hfsUrl, xhr.status, detailBody, detailToken);
-            } catch (e) {}
+            postSessionToken(xhr.responseURL, xhr.status, parsed, xhr.__hfsToken);
           }
         });
         return origSend.apply(this, arguments);
@@ -224,10 +242,15 @@ function webViewScript(
         window.fetch = function(input, init) {
           var url = typeof input === 'string' ? input : (input && input.url) || '';
           return origFetch.apply(this, arguments).then(function(response) {
-            post({ kind: 'net', method: (init && init.method) || 'GET', endpoint: describe(url), status: response.status, headers: '' });
-            if (debug) response.clone().text().then(function(body) { var responseHeaders = {}; try { response.headers.forEach(function(value, name) { responseHeaders[name] = value; }); } catch (e) {} post({ kind: 'debug-net', endpoint: String(url), request: { url: String(url), method: (init && init.method) || 'GET', headers: (init && init.headers) || {}, body: init && init.body !== undefined ? String(init.body) : undefined }, response: { status: response.status, headers: responseHeaders, body: body } }); }).catch(function() {});
-            if (loginMode && isLoginResponse(url) && response.status === 200) response.clone().json().then(function(body) { var loginToken = body && body.data && typeof body.data.token === 'string' ? body.data.token : null; if (body && Number(body.code) === 0 && loginToken) post({ kind: 'login-token', token: loginToken }); }).catch(function() {});
-            if (loginMode && isExamDetailResponse(url) && response.status === 200) response.clone().json().then(function(body) { postSessionToken(url, response.status, body, requestToken(init && init.headers)); }).catch(function() {});
+            post({ kind: 'net', method: (init && init.method) || 'GET', endpoint: describe(url), status: response.status });
+            if (debug) response.clone().text().then(function(body) {
+              var requestHeaders = {}, responseHeaders = {};
+              new Headers((init && init.headers) || (input && input.headers)).forEach(function(value, name) { requestHeaders[name] = value; });
+              response.headers.forEach(function(value, name) { responseHeaders[name] = value; });
+              debugNet(url, (init && init.method) || (input && input.method) || 'GET', requestHeaders, init && init.body != null ? String(init.body) : undefined, response.status, responseHeaders, body);
+            }).catch(function() {});
+            if (loginMode && isLoginResponse(url) && isLoginResponse(response.url) && response.status === 200) response.clone().json().then(function(body) { var loginToken = body && body.data && typeof body.data.token === 'string' ? body.data.token : null; if (body && Number(body.code) === 0 && loginToken) post({ kind: 'login-token', token: loginToken }); }).catch(function() {});
+            if (loginMode && isExamDetailResponse(url) && response.status === 200) response.clone().json().then(function(body) { postSessionToken(response.url, response.status, body, requestToken(init && init.headers)); }).catch(function() {});
             return response;
           });
         };
@@ -241,20 +264,34 @@ function webViewScript(
 export default function HaofenshuWebView() {
   const { accountId, mode } = useLocalSearchParams<{ accountId?: string; mode?: string }>();
   const loginMode = mode === 'login';
-  const debugMode = useAppStore((state) => state.debugMode);
-  const { accounts } = useAccounts();
+  const debug = useAppStore((state) => state.debugMode) && !loginMode;
+  const { accounts, reload } = useAccounts();
   const queryClient = useQueryClient();
   const account = accounts.find((item) => item.id === accountId);
   const [events, setEvents] = useState<string[]>([]);
+  const [bridgeId] = useState(() => Crypto.randomUUID());
   const handlingLoginToken = useRef(false);
+  const loginScope = useRef<object | undefined>(undefined);
+  useEffect(() => {
+    loginScope.current = {};
+    handlingLoginToken.current = false;
+    return () => {
+      loginScope.current = undefined;
+    };
+  }, [accountId, loginMode]);
   const onMessage = useCallback(
-    (event: { nativeEvent: { data: string } }) => {
-      let message: { kind?: string; token?: unknown } | undefined;
+    (event: { nativeEvent: { data: string; url: string } }) => {
+      if (!isOfficialPage(event.nativeEvent.url)) return;
+      if (!debug && event.nativeEvent.data.length > 65536) return;
+      let message: { kind?: string; token?: unknown; bridgeId?: string } | undefined;
       try {
-        message = JSON.parse(event.nativeEvent.data) as { kind?: string; token?: unknown };
+        message = JSON.parse(event.nativeEvent.data) as typeof message;
       } catch {
-        /* 探针消息统一交给记录器处理。 */
+        return;
       }
+      if (message?.bridgeId !== bridgeId) return;
+      if (message.kind === 'debug-net' && !debug) return;
+      if (message.kind !== 'debug-net' && event.nativeEvent.data.length > 65536) return;
       if (
         loginMode &&
         message?.kind === 'login-token' &&
@@ -263,21 +300,18 @@ export default function HaofenshuWebView() {
         !handlingLoginToken.current
       ) {
         const token = message.token;
+        const scope = loginScope.current;
+        if (!scope) return;
+        const isActive = () => loginScope.current === scope;
         handlingLoginToken.current = true;
         void (async () => {
           try {
-            const provider = providerRegistry.get(account.providerId);
-            if (!provider?.authenticateWithToken)
-              throw new ProviderError('UNSUPPORTED', '该平台不支持官方网页登录会话');
-            const session = await provider.authenticateWithToken(token);
-            await provider.getExamList(session);
-            if (!(await accountStorage.updateSession(account.id, account.revision, session)))
-              throw new ProviderError('SESSION_EXPIRED', '账号配置已变更，请重新加载');
-            await queryClient.invalidateQueries({
-              queryKey: ['account', account.id, account.revision, 'exams'],
-            });
-            backOrHome();
+            await renewHaofenshuH5Session(account.id, account.revision, token, isActive);
+            invalidateAccountQueries(queryClient, account.id);
+            await reload();
+            if (isActive()) backOrHome();
           } catch (error) {
+            if (!isActive()) return;
             handlingLoginToken.current = false;
             const summary =
               error instanceof ProviderError ? error.message : '官方网页登录会话验证失败';
@@ -289,7 +323,7 @@ export default function HaofenshuWebView() {
       const summary = recordWebViewMessage(event.nativeEvent.data);
       if (summary) setEvents((previous) => [...previous.slice(-19), summary]);
     },
-    [loginMode, account, queryClient],
+    [loginMode, account, queryClient, reload, bridgeId, debug],
   );
   // 对照实验模式：只加载官方 H5 登录页，由页面自行登录并创建会话，Provider 不参与任何凭据传递。
   const loginEntry = useMemo(
@@ -313,6 +347,7 @@ export default function HaofenshuWebView() {
           return provider.getOfficialH5Bootstrap(session);
         },
         signal,
+        account?.revision,
       ),
   });
   const bootstrap = useMemo(
@@ -332,9 +367,9 @@ export default function HaofenshuWebView() {
   const script = useMemo(
     () =>
       bootstrap
-        ? webViewScript(bootstrap.userInfo, bootstrap.cookie, debugMode && !loginMode, loginMode)
+        ? webViewScript(bootstrap.userInfo, bootstrap.cookie, loginMode, bridgeId, debug)
         : '',
-    [bootstrap, debugMode, loginMode],
+    [bootstrap, loginMode, bridgeId, debug],
   );
   if (!account)
     return (
@@ -368,7 +403,7 @@ export default function HaofenshuWebView() {
         <ErrorCard error={query.error} retry={() => void query.refetch()} accountId={account.id} />
       </Screen>
     );
-  if (!bootstrap)
+  if (!bootstrap || !isOfficialPage(bootstrap.url))
     return (
       <Screen>
         <Header title="官方页面诊断" back />
@@ -386,24 +421,19 @@ export default function HaofenshuWebView() {
         </Text>
       ) : null}
       <WebView
-        source={
-          bootstrap.cookie
-            ? { uri: bootstrap.url, headers: { Cookie: bootstrap.cookie } }
-            : { uri: bootstrap.url }
-        }
+        source={{ uri: bootstrap.url }}
         applicationNameForUserAgent={bootstrap.userAgentSuffix}
         injectedJavaScriptBeforeContentLoaded={script}
         injectedJavaScript={script}
         onMessage={onMessage}
         javaScriptEnabled
         domStorageEnabled
-        sharedCookiesEnabled
-        thirdPartyCookiesEnabled
+        sharedCookiesEnabled={false}
+        // 官方登录页需要在跨站认证请求中建立自己的 Cookie，诊断页只使用受限桥接。
+        thirdPartyCookiesEnabled={loginMode}
         setSupportMultipleWindows={false}
-        originWhitelist={['https://*', 'http://*']}
-        onNavigationStateChange={(state) => {
-          if (!state.url.startsWith('https://mobile.haofenshu.com/')) backOrHome();
-        }}
+        originWhitelist={['*']}
+        onShouldStartLoadWithRequest={(request) => isOfficialPage(request.url)}
         style={{ flex: 1 }}
       />
       <View

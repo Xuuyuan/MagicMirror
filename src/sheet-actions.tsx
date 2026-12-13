@@ -5,17 +5,21 @@ import { Divider, List, Text, useTheme } from 'react-native-paper';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { AnswerSheet } from './domain/models';
 import { saveSheetToLibrary } from './services/save-sheet';
+import { bentoTokens, radius } from './theme';
 import { showToast } from './ui';
 
 /** 普通答题卡与分数标注答题卡共用的长按菜单。 */
 export function SheetActionsSheet({
   sheet,
+  cacheAccountId,
   onDismiss,
 }: {
   sheet?: AnswerSheet;
+  cacheAccountId?: string;
   onDismiss: () => void;
 }) {
   const theme = useTheme();
+  const tokens = bentoTokens(theme);
   const insets = useSafeAreaInsets();
   const [saving, setSaving] = useState(false);
   async function save(item: AnswerSheet) {
@@ -23,7 +27,7 @@ export function SheetActionsSheet({
     setSaving(true);
     onDismiss();
     try {
-      await saveSheetToLibrary(item);
+      await saveSheetToLibrary(item, cacheAccountId);
       showToast('已保存到相册');
     } catch (error) {
       showToast(`保存失败：${error instanceof Error ? error.message : '请稍后重试'}`);
@@ -41,9 +45,9 @@ export function SheetActionsSheet({
     }
   }
   if (!sheet) return null;
-  // 带请求头的图片需要会话，保留只提供保存操作的规则。
+  // 登录态或平台签名授权的图片只提供保存操作。
   const entries = [
-    ...(sheet.headers || sheet.url.startsWith('data:')
+    ...(!sheet.shareableUrl || sheet.headers || !sheet.url.startsWith('https://')
       ? []
       : [
           { key: 'copy', icon: 'content-copy', label: '复制链接', onPress: () => void copy(sheet) },
@@ -67,13 +71,25 @@ export function SheetActionsSheet({
         <Pressable style={{ flex: 1 }} accessibilityLabel="关闭操作菜单" onPress={onDismiss} />
         <View
           style={{
-            backgroundColor: theme.colors.surface,
-            borderTopLeftRadius: 16,
-            borderTopRightRadius: 16,
-            paddingTop: 4,
+            backgroundColor: tokens.card,
+            borderTopLeftRadius: radius.xl,
+            borderTopRightRadius: radius.xl,
+            borderTopWidth: 1,
+            borderColor: tokens.cardBorder,
+            paddingTop: 10,
             paddingBottom: insets.bottom + 8,
           }}
         >
+          <View
+            style={{
+              width: 36,
+              height: 4,
+              borderRadius: radius.pill,
+              backgroundColor: tokens.cardBorder,
+              alignSelf: 'center',
+              marginBottom: 6,
+            }}
+          />
           {entries.map((entry, index) => (
             <Fragment key={entry.key}>
               {index > 0 && <Divider />}

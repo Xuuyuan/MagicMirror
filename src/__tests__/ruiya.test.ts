@@ -1,6 +1,7 @@
 import { createRuiyaProvider } from '@/src/providers/ruiya';
 import { bfzksProvider } from '@/src/providers/bfzks';
 import { clearPlatformCookies } from '../services/platform-cookies';
+import { deferred } from './query-test-utils';
 
 // 测试环境没有 react-native 的 Cookie 容器；用桩断言注销时确实调用了清理逻辑。
 jest.mock('../services/platform-cookies', () => ({
@@ -9,7 +10,7 @@ jest.mock('../services/platform-cookies', () => ({
 
 const loginPage =
   '<input name="__VIEWSTATE" value="VIEW"/><input name="__VIEWSTATEGENERATOR" value="GEN"/><input name="__EVENTVALIDATION" value="EVENT"/>';
-const reportList = '<a href="/report/singleGroup/REPORT123">虚构报告</a>';
+const reportList = '<a href="/report/singleGroup/REPORT123">查看报告</a>';
 const report =
   '<input id="hncSign" value="SIGN"/><h1>《虚构考试测评报告》</h1><table id="tab_score"><tr><th>学科</th><th>分数</th><th>均分</th><th>班排名</th><th>校排名</th><th>总排名</th><th>标准分</th><th>贡献等级</th></tr><tr><td>总分</td><td>300\\450</td><td>200</td><td>1(1%)</td><td>1(1%)</td><td>2(2%)</td><td>1</td><td>A</td></tr><tr><td>语文</td><td>100</td><td>80</td><td>1(1%)</td><td>1(1%)</td><td>1(1%)</td><td>1</td><td>A</td></tr></table>';
 const results = JSON.stringify({
@@ -154,7 +155,7 @@ describe('Ruiya Provider', () => {
     expect(String((transport.mock.calls[1][1] as RequestInit).body)).not.toContain(
       'fictional-password',
     );
-    await expect(provider.getExamList(auth)).resolves.toEqual([
+    expect([...(await provider.getExamList(auth))]).toEqual([
       { id: 'REPORT123', name: '虚构考试', hasResult: true },
     ]);
   });
@@ -174,7 +175,7 @@ describe('Ruiya Provider', () => {
     });
     const provider = createRuiyaProvider(transport);
     const auth = await provider.authenticate('fictional', 'fictional-password');
-    await expect(provider.getExamList(auth)).resolves.toEqual([
+    expect([...(await provider.getExamList(auth))]).toEqual([
       {
         id: 'unopened-day_2026%2004%2007',
         name: '高三4月7-8日学情调研',
@@ -190,10 +191,175 @@ describe('Ruiya Provider', () => {
       response(String(url).includes('/report/singleGroup/REPORT123') ? report : html),
     );
     const provider = createRuiyaProvider(transport);
-    await expect(provider.getExamList(session)).resolves.toEqual([
+    const page = await provider.getExamList(session);
+    expect(page.hasNextPage).toBe(false);
+    expect([...page]).toEqual([
       { id: 'REPORT123', name: '虚构考试', hasResult: true },
       { id: 'unopened-day_closed', name: '另一场考试', availability: 'unavailable' },
     ]);
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
+  it('只使用唯一对应的同块标题，优先真实锚文本，歧义或跨块时补查', async () => {
+    const html = [
+      '<div id="day_1"><div>月考测评报告 年级：高三</div><a href="/report/singleGroup/A">查看报告</a><a href="/report/singleGroup/A">查看详情</a></div>',
+      '<div id="day_2"><div>旧标题测评报告</div><a href="/report/singleGroup/B">新标题</a></div>',
+      '<div id="day_3"><div>同日考试测评报告</div><a href="/report/singleGroup/C">查看报告</a><a href="/report/singleGroup/D">查看报告</a></div>',
+      '<div id="day_4"><div>期中测评报告</div><div>期末测评报告</div><a href="/report/singleGroup/E">查看报告</a></div>',
+      '<div id="day_5"><div>无关测评报告</div></div><a href="/report/singleGroup/F">查看报告</a>',
+      '<div id="day_6"><div>甲测评报告</div><a href="/report/singleGroup/G">查看报告</a></div>',
+      '<div id="day_7"><div>乙测评报告</div><a href="/report/singleGroup/G">查看报告</a></div>',
+    ].join('');
+    const fetched: string[] = [];
+    const provider = createRuiyaProvider(async (url) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/report/test/') return response(html);
+      const id = path.split('/').at(-1)!;
+      fetched.push(id);
+      return response('<title>详情' + id + '</title>');
+    });
+    const page = await provider.getExamList(session);
+    expect(fetched).toEqual(['C', 'D', 'E', 'F', 'G']);
+    expect(page.map((item) => item.name)).toEqual([
+      '月考',
+      '新标题',
+      '详情C',
+      '详情D',
+      '详情E',
+      '详情F',
+      '详情G',
+    ]);
+  });
+
+  it('物理组和历史组报告入口优先使用同块考试名，无标题时补查', async () => {
+    const html =
+      '<div id="day_first"><div>模拟学情调研测评报告 <span>年级：高三</span></div>' +
+      '<a href="/report/singleGroup/A">高三物理组&nbsp;报告</a></div>' +
+      '<a href="/report/singleGroup/B">高三历史组 报告</a>';
+    const provider = createRuiyaProvider(async (url) =>
+      response(String(url).endsWith('/report/test/') ? html : '<title>模拟联考</title>'),
+    );
+    const exams = await provider.getExamList(session);
+    expect(exams.map((exam) => exam.name)).toEqual(['模拟学情调研', '模拟联考']);
+    expect(exams.map((exam) => exam.subtitle)).toEqual(['高三物理组 报告', '高三历史组 报告']);
+  });
+
+  it('资料和考试共享在途列表，取消其中一个不会取消另一个', async () => {
+    const page = deferred<Response>();
+    const transport = jest.fn((_url: RequestInfo | URL, _init?: RequestInit) => page.promise);
+    const provider = createRuiyaProvider(transport);
+    const control = new AbortController();
+    const profile = provider.getProfile(session, { signal: control.signal });
+    const list = provider.getExamList({ ...session });
+    control.abort();
+    await expect(profile).rejects.toMatchObject({ name: 'AbortError' });
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(transport.mock.calls[0][1]?.signal?.aborted).toBe(false);
+    page.resolve(response('<a href="/report/singleGroup/EX1">虚构考试</a>'));
+    await expect(list).resolves.toHaveLength(1);
+    await provider.getExamList(session);
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('最后一个订阅取消后立即释放列表，旧请求迟到不影响下一轮读取', async () => {
+    const first = deferred<Response>();
+    const second = deferred<Response>();
+    const transport = jest
+      .fn((_url: RequestInfo | URL, _init?: RequestInit) => second.promise)
+      .mockReturnValueOnce(first.promise);
+    const provider = createRuiyaProvider(transport);
+    const control = new AbortController();
+    const request = provider.getExamList(session, {}, { signal: control.signal });
+    control.abort();
+    await expect(request).rejects.toMatchObject({ name: 'AbortError' });
+    expect(transport.mock.calls[0][1]?.signal?.aborted).toBe(true);
+
+    const list = provider.getExamList({ ...session });
+    first.resolve(response(''));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const joined = provider.getExamList({ ...session });
+    second.resolve(response('<a href="/report/singleGroup/EX1">虚构考试</a>'));
+    await expect(list).resolves.toHaveLength(1);
+    await expect(joined).resolves.toHaveLength(1);
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('复用短期标题但仍刷新开放状态，隔离会话且注销后失效', async () => {
+    let details = 0;
+    let html = reportList;
+    const provider = createRuiyaProvider(async (url) => {
+      if (String(url).endsWith('/report/test/')) return response(html);
+      return response(`<title>考试${++details}</title>`);
+    });
+    const first = { ...session };
+    const list = () => provider.getExamList({ ...first });
+    expect((await list())[0].name).toBe('考试1');
+    expect((await list())[0].name).toBe('考试1');
+    expect((await provider.getExamList({ ...first, accessToken: 'other' }))[0].name).toBe('考试2');
+    html = '';
+    expect(await list()).toEqual([]);
+    await provider.logout(first);
+    html = reportList;
+    expect((await list())[0].name).toBe('考试3');
+  });
+
+  it('only fetches missing titles with bounded concurrency and retains the list order', async () => {
+    const pendingIds = ['MISS1', 'MISS2', 'MISS3', 'MISS4', 'MISS5', 'MISS6'];
+    const links = [
+      '<a href="/report/singleGroup/READY1">第一次月考</a>',
+      '<a href="/report/singleGroup/READY2">查看报告</a>',
+      ...pendingIds.map(
+        (id, index) => `<a href="/report/singleGroup/${id}">${index === 0 ? '' : '查看报告'}</a>`,
+      ),
+      '<a href="/report/singleGroup/READY2">第二次月考</a>',
+    ].join('');
+    let active = 0;
+    let peak = 0;
+    const fetches: string[] = [];
+    const first = deferred<void>();
+    const provider = createRuiyaProvider(async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/report/test/') return response(links);
+      const id = path.split('/').at(-1)!;
+      fetches.push(id);
+      peak = Math.max(peak, ++active);
+      if (id === 'MISS1') await first.promise;
+      else await Promise.resolve();
+      --active;
+      return response(`<h1>《虚构详情 ${id} 测评报告》</h1>`);
+    });
+    const task = provider.getExamList(session);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const beforeFirstFinished = fetches.length;
+    first.resolve();
+    const reported = await task;
+    expect(beforeFirstFinished).toBe(pendingIds.length);
+    expect(fetches).toEqual(pendingIds);
+    expect(peak).toBe(4);
+    expect(reported.map(({ id, name }) => [id, name])).toEqual([
+      ['READY1', '第一次月考'],
+      ['READY2', '第二次月考'],
+      ...pendingIds.map((id) => [id, `虚构详情 ${id}`]),
+    ]);
+  });
+
+  it('cancels title loading without starting another batch', async () => {
+    const control = new AbortController();
+    const links = Array.from(
+      { length: 6 },
+      (_, index) => `<a href="/report/singleGroup/MISS${index}">查看报告</a>`,
+    ).join('');
+    let details = 0;
+    const provider = createRuiyaProvider(async (input) => {
+      if (new URL(String(input)).pathname === '/report/test/') return response(links);
+      details++;
+      control.abort();
+      return response(report);
+    });
+    await expect(
+      provider.getExamList(session, {}, { signal: control.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(details).toBe(1);
   });
 
   it('does not treat other encoded report alerts as an unopened exam', async () => {
@@ -201,6 +367,70 @@ describe('Ruiya Provider', () => {
       '<div id="day_open"><div>虚构考试测评报告</div><a href="javascript:alert(\'%E6%8A%A5%E5%91%8A\')">报告说明</a></div>';
     const provider = createRuiyaProvider(async () => response(html));
     await expect(provider.getExamList(session)).resolves.toEqual([]);
+  });
+
+  it('睿芽通过 HTTPS 交换签名，只携带目标站签发的会话', async () => {
+    const target = 'ruiya.xueqingroom.cn';
+    const calls: { url: string; cookie: string | null }[] = [];
+    const provider = createRuiyaProvider(async (url, init) => {
+      calls.push({ url: String(url), cookie: new Headers(init?.headers).get('cookie') });
+      if (calls.length === 1) return response(loginPage, { 'set-cookie': 'entry=fake' });
+      if (calls.length === 2)
+        return {
+          ...response('', { location: `http://${target}/Login.aspx?signature=fake%2Bsign` }),
+          status: 302,
+        };
+      if (calls.length === 3)
+        return {
+          ...response('', { location: '/report/test/', 'set-cookie': 'report=fictional' }),
+          status: 302,
+        };
+      return response(reportList);
+    });
+    const auth = await provider.authenticate('fictional', 'fictional-password');
+    expect(calls[2].url).toBe(`https://${target}/Login.aspx?signature=fake%2Bsign`);
+    expect(calls[2].cookie || '').toBe('');
+    expect(calls[3]).toEqual({ url: `https://${target}/report/test/`, cookie: 'report=fictional' });
+    expect(auth.providerContext).toEqual({ host: `https://${target}`, cookie: 'report=fictional' });
+  });
+
+  it.each(['other.xueqingroom.cn', 'sub.ruiya.xueqingroom.cn', 'ruiya.xueqingroom.cn:8080'])(
+    '睿芽拒绝未授权的登录目标 %s',
+    async (host) => {
+      let calls = 0;
+      const provider = createRuiyaProvider(async () => {
+        if (++calls === 1) return response(loginPage, { 'set-cookie': 'entry=fake' });
+        return { ...response('', { location: `https://${host}/Login.aspx` }), status: 302 };
+      });
+      await expect(provider.authenticate('fictional', 'fictional-password')).rejects.toThrow(
+        '登录跳转结构不符合预期',
+      );
+      expect(calls).toBe(2);
+    },
+  );
+
+  it('百分智以同块考试名为主标题，保留报告入口，缺失时从详情补查', async () => {
+    const html = [
+      '<div id="day_1"><div>模拟月考测评报告 年级：高二</div><a href="/report/singleGroup/A">高二综合组 报告</a></div>',
+      '<div id="day_2"><div>模拟期中测评报告</div><a href="/report/singleGroup/B">高三理科 报告</a></div>',
+      '<a href="/report/singleGroup/C">高一 报告</a>',
+    ].join('');
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (url) =>
+        response(String(url).endsWith('/report/test/') ? html : '<h1>《模拟期末测评报告》</h1>'),
+      );
+    try {
+      const exams = await bfzksProvider.getExamList({ ...session, providerId: 'bfzks' });
+      expect(exams.map(({ name, subtitle }) => [name, subtitle])).toEqual([
+        ['模拟月考', '高二综合组 报告'],
+        ['模拟期中', '高三理科 报告'],
+        ['模拟期末', '高一 报告'],
+      ]);
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it('uses the report-query login type for 百分智', async () => {
@@ -248,7 +478,7 @@ describe('Ruiya Provider', () => {
     expect(auth.providerContext).toMatchObject({ host: 'http://bfzks.xueqingroom.cn' });
     expect(calls[1].init.credentials).toBe('include');
     expect((calls[1].init.headers as Record<string, string>).Cookie).toBeUndefined();
-    await expect(provider.getExamList(auth)).resolves.toEqual([
+    expect([...(await provider.getExamList(auth))]).toEqual([
       { id: 'REPORT123', name: '虚构考试', hasResult: true },
     ]);
     expect(calls[calls.length - 1].url.startsWith('http://bfzks.xueqingroom.cn/')).toBe(true);
@@ -323,6 +553,70 @@ describe('Ruiya Provider', () => {
     });
   });
 
+  it('keeps original and assigned score positions in the HTML report fallback', async () => {
+    const rows = [
+      ['总分', '&nbsp;'],
+      ['语文', '95\\&nbsp;'],
+      ['物理', '-\\88'],
+      ['化学', '80\\-1'],
+      ['英语', '0'],
+      ['地理', '79.5\\85.5'],
+      ['生物', '-\\-1\\77'],
+    ]
+      .map(([name, score]) => `<tr><td>${name}</td><td>${score}</td></tr>`)
+      .join('');
+    const html =
+      '<input id="hncSign" value="SIGN"/><h1>《虚构考试测评报告》</h1>' +
+      '<table id="tab_score"><tr><th>学科</th><th>分数</th></tr>' +
+      rows +
+      '</table>';
+    const provider = createRuiyaProvider(async (url) =>
+      String(url).includes('/report/singleGroup/') ? response(html) : response('{}'),
+    );
+
+    const result = await provider.getExamResult(session, 'REPORT123');
+    expect(result.totalScore).toBeUndefined();
+    expect(result.originalTotalScore).toBeUndefined();
+    expect(result.subjects).toMatchObject([
+      { subject: '语文', score: 95, providerContext: undefined },
+      { subject: '物理', score: 88, providerContext: { scaledScore: '88' } },
+      { subject: '化学', score: 80, providerContext: undefined },
+      { subject: '英语', score: 0, providerContext: undefined },
+      {
+        subject: '地理',
+        score: 85.5,
+        providerContext: { originalScore: '79.5', scaledScore: '85.5' },
+      },
+      { subject: '生物', score: undefined, providerContext: undefined },
+    ]);
+    expect(result.subjects[1].providerContext).not.toHaveProperty('originalScore');
+  });
+
+  it.each([
+    ['class', { cNum: '2 / 30' }, 2, 30],
+    ['grade', { cNum: '2 / 30', sNum: 4, sCount: 100 }, 4, 100],
+  ])(
+    'keeps a fallback total score ranking in its actual %s scope',
+    async (scope, row, rank, total) => {
+      const provider = createRuiyaProvider(async (input) => {
+        const path = new URL(String(input)).pathname;
+        if (path.includes('sortByGroup')) return response('{}');
+        if (path.includes('resultsByGroup'))
+          return response(
+            JSON.stringify({
+              Results: [
+                { subName: '总分', SumScore: 5, ...row },
+                { subID: 1, subName: '语文', SumScore: 5 },
+              ],
+            }),
+          );
+        return response(report);
+      });
+      const result = await provider.getExamResult(session, 'REPORT123');
+      expect(result.ranking).toEqual({ scope, rank, total });
+    },
+  );
+
   it('omits malformed ranking strings instead of exposing them as ranks', async () => {
     const malformed = JSON.stringify({
       scoreRank: 1,
@@ -382,27 +676,42 @@ describe('Ruiya Provider', () => {
     const transport = jest.fn(async (url: RequestInfo | URL) =>
       String(url).includes('papersgroup')
         ? response(
-            JSON.stringify({ papers: [{ watermark_url: 'https://ruiya.invalid/paper.png' }] }),
+            JSON.stringify({
+              papers: [
+                { watermark_url: '/paper.png' },
+                { watermark_url: 'https://storage.example/paper.png?signature=fictional' },
+                { watermark_url: 'file:///fictional.png' },
+              ],
+            }),
           )
         : String(url).includes('tsubsByGroup')
           ? response(JSON.stringify({ tSubList: [{ id: 1, no: '一.1', mScore: 3, tScore: 5 }] }))
           : response(report),
     );
     const provider = createRuiyaProvider(transport);
-    const detail = await provider.getSubjectDetail!(session, 'REPORT123', '4440', {
+    const cachedResult = {
       examId: 'REPORT123',
       examName: '虚构',
       subjects: [{ id: '4440', subject: '语文' }],
-    });
+    };
+    const detail = await provider.getSubjectDetail!(session, 'REPORT123', '4440', cachedResult);
     expect(detail).toMatchObject({
       subject: '语文',
       questions: [{ label: '一.1', score: 3, maxScore: 5 }],
-      answerSheets: [{ url: 'https://ruiya.invalid/paper.png' }],
+      answerSheets: [
+        { url: 'https://ruiya.onlyets.com/paper.png' },
+        { url: 'https://storage.example/paper.png?signature=fictional' },
+      ],
     });
     expect(detail.answerSheets?.[0].headers).toMatchObject({
       Cookie: 'ASP.NET_SessionId=fictional',
       Referer: 'https://ruiya.onlyets.com/report/singleGroup/REPORT123',
     });
+    expect(detail.answerSheets?.[1].headers).toBeUndefined();
+    expect(detail.answerSheets?.[1].downloadWithoutCredentials).toBe(true);
+    await expect(
+      provider.getAnswerSheets!(session, 'REPORT123', '4440', cachedResult),
+    ).resolves.toEqual(detail.answerSheets);
   });
 
   it('resolves ordinal subject routes to the official paper id', async () => {
@@ -431,8 +740,18 @@ describe('Ruiya Provider', () => {
       '</h1>',
       '<ul><li id="li10349"><a data-paper="PAPER123">语文</a></li></ul></h1>',
     );
+    const requestBatches: string[][] = [];
+    let inFlight = 0;
     const transport = jest.fn(async (url: RequestInfo | URL) => {
       const value = String(url);
+      const match = /\/(sortByGroup|papersgroup|tsubsByGroup)\/SIGN\/([^/]+)$/.exec(value);
+      if (match) {
+        if (inFlight === 0) requestBatches.push([]);
+        requestBatches.at(-1)!.push(`${match[1]}:${match[2]}`);
+        inFlight++;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        inFlight--;
+      }
       if (value.includes('papersgroup') && value.endsWith('/PAPER123'))
         return response(
           JSON.stringify({ papers: [{ pic_url: 'https://ruiya.invalid/paper.png' }] }),
@@ -453,6 +772,68 @@ describe('Ruiya Provider', () => {
       questions: [{ label: '1' }],
       answerSheets: [{ url: 'https://ruiya.invalid/paper.png' }],
     });
+    expect(requestBatches).toEqual([
+      ['sortByGroup:PAPER123', 'papersgroup:PAPER123', 'tsubsByGroup:PAPER123'],
+      ['sortByGroup:10349', 'papersgroup:10349', 'tsubsByGroup:10349'],
+    ]);
+  });
+
+  it.each(['sortByGroup', 'papersgroup', 'tsubsByGroup'])(
+    'preserves session expiration reported by %s and stops before other candidates',
+    async (expiredEndpoint) => {
+      const page = report.replace(
+        '</h1>',
+        '<ul><li id="li10349"><a data-paper="PAPER123">语文</a></li></ul></h1>',
+      );
+      const reads: string[] = [];
+      const provider = createRuiyaProvider(async (input) => {
+        const path = new URL(String(input)).pathname;
+        if (!path.startsWith('/api/')) return response(page);
+        reads.push(path);
+        return path.includes(`/${expiredEndpoint}/`)
+          ? ({ ...response('{}'), status: 401 } as Response)
+          : response('{}');
+      });
+      await expect(
+        provider.getSubjectDetail!(session, 'REPORT123', '4440', {
+          examId: 'REPORT123',
+          examName: '虚构',
+          subjects: [{ id: '4440', subject: '语文' }],
+        }),
+      ).rejects.toMatchObject({ code: 'SESSION_EXPIRED' });
+      expect(reads).toEqual([
+        '/api/single/sortByGroup/SIGN/PAPER123',
+        '/api/single/papersgroup/SIGN/PAPER123',
+        '/api/single/tsubsByGroup/SIGN/PAPER123',
+      ]);
+    },
+  );
+
+  it('does not advance to the next subject candidate after cancellation', async () => {
+    const page = report.replace(
+      '</h1>',
+      '<ul><li id="li10349"><a data-paper="PAPER123">语文</a></li></ul></h1>',
+    );
+    const control = new AbortController();
+    const reads: string[] = [];
+    const provider = createRuiyaProvider(async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (!path.startsWith('/api/')) return response(page);
+      reads.push(path);
+      if (reads.length === 3) control.abort();
+      return response('{}');
+    });
+    await expect(
+      provider.getSubjectDetail!(
+        session,
+        'REPORT123',
+        '4440',
+        { examId: 'REPORT123', examName: '虚构', subjects: [{ id: '4440', subject: '语文' }] },
+        { signal: control.signal },
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(reads).toHaveLength(3);
+    expect(reads.every((path) => path.endsWith('/PAPER123'))).toBe(true);
   });
 
   it('keeps subject questions available when the optional paper request fails', async () => {

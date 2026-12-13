@@ -38,8 +38,10 @@ const raw = {
       cutBlocks: [
         { subTopicIndex: 1, subTopicScore: 4, dispTopic: '4(1)' },
         { subTopicIndex: 2, subTopicScore: 6, dispTopic: '4(2)' },
+        { subTopicIndex: 1, subTopicScore: 9, dispTopic: '重复子题' },
       ],
     },
+    { topicNumber: 4, cutBlocks: [] },
   ]),
   sheetImages: JSON.stringify([
     'http://fictional-storage.example/page-2.png?signature=fictional',
@@ -253,8 +255,9 @@ it('keeps page order and signed image queries, upgrades HTTP and never attaches 
 it.each([false, undefined])(
   'does not display records when official single-score visibility is %s',
   (showSingleTopicScore) => {
-    expect(zhixueQuestions({ ...raw, showSingleTopicScore }).questions).toEqual([]);
-    expect(zhixueQuestions({ ...raw, showSingleTopicScore }).questionNotice).toContain('未开放');
+    const detail = zhixueQuestions({ ...raw, showSingleTopicScore });
+    expect(detail.questions).toEqual([]);
+    expect(detail.questionNotice).toContain('未开放');
     expect(zhixueSheets({ ...raw, showSingleTopicScore }, 'paper', '虚构科目')).toHaveLength(2);
   },
 );

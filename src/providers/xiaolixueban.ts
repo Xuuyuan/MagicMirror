@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { providerLabels } from './catalog';
 import {
   ProviderError,
   type AnswerSheet,
@@ -45,7 +46,7 @@ import { numericScore, parseValidated } from './codec';
  */
 
 const providerId = 'xiaolixueban';
-const providerName = '小力学伴';
+const providerName = providerLabels[providerId].name;
 const portalHost = 'https://school.nicezhuanye.com';
 const reportHost = 'https://m.nicezhuanye.com';
 const ssoHost = 'https://nicezhuanye.dongni100.com';
@@ -56,6 +57,7 @@ const userAgent =
   'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36';
 /** 官方考试列表每页 20 条。 */
 const examPageSize = 20;
+const examLookupPages = 5;
 /** 与官方页面一致的考试类型集合（2/3/4/5 校内外考试，7 联考，9/10 区域考试）。 */
 const examTypes = '2,3,4,5,7,9,10';
 const pollIntervalMs = 1000;
@@ -141,6 +143,11 @@ const examListSchema = z.object({
   exam: z.array(examStatSchema),
   totalCount: z.number().optional(),
 });
+type ExamRow = z.infer<typeof examStatSchema>;
+type ExamPageSnapshot = {
+  rows: Pick<ExamRow, 'examId' | 'stat'>[];
+  expiresAt: number;
+};
 const examInfoSchema = z.object({
   examId: idLike,
   examName: z.string().optional(),
@@ -225,28 +232,26 @@ const courseInfoSchema = z.array(
     paperId: idLike.optional(),
   }),
 );
-const paperQuestionSchema = z.object({
-  student: z
+const paperRosterSchema = z.object({
+  student: z.array(z.unknown()).optional(),
+  totalCount: z.number().optional(),
+});
+const paperStudentIdentitySchema = z.object({ studentId: idLike });
+const paperStudentSchema = paperStudentIdentitySchema.extend({
+  courseName: z.string().optional(),
+  totalScore: z.number().optional(),
+  questions: z
     .array(
       z.object({
-        studentId: idLike,
-        courseName: z.string().optional(),
-        totalScore: z.number().optional(),
-        questions: z
-          .array(
-            z.object({
-              questionNumber: z.number(),
-              structureNumber: z.string().optional(),
-              scoreValue: z.number().optional(),
-              finallyScore: z.number().optional(),
-            }),
-          )
-          .optional(),
+        questionNumber: z.number(),
+        structureNumber: z.string().optional(),
+        scoreValue: z.number().optional(),
+        finallyScore: z.number().optional(),
       }),
     )
     .optional(),
-  totalCount: z.number().optional(),
 });
+type PaperStudent = z.infer<typeof paperStudentSchema>;
 const questionAnalysisSchema = z.object({
   question: z.array(
     z.object({
@@ -580,20 +585,37 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
   const pollDelay = options.pollIntervalMs ?? pollIntervalMs;
   const transport: FetchTransport = options.transport ?? ((...args) => fetch(...args));
   const revoked = new WeakSet<AuthSession>();
-  // 考试列表页缓存：只供“打开某场成绩时定位该场考试的列表级字段”（赋分、原始分、满分）复用，
-  // 避免同一会话里每打开一场考试都重拉一遍考试列表。
-  // 键是会话对象本身：切换学生/重新登录都会得到新会话对象，缓存天然隔离。
-  // getExamList 每次仍照常请求并覆盖缓存，保证下拉刷新能看到新发布的考试。
-  const examRowsBySession = new WeakMap<
-    AuthSession,
-    Map<number, z.infer<typeof examStatSchema>[]>
+  // SecureStore 每次读取都产生新对象。仅按真实请求身份短期保存成绩定位所需的列表字段。
+  const examRowsBySession = new Map<string, Map<number, ExamPageSnapshot>>();
+  const ownPaperCache = new Map<
+    string,
+    {
+      value?: { student: PaperStudent; expiresAt: number };
+    }
   >();
 
-  function examRowsOf(session: AuthSession): Map<number, z.infer<typeof examStatSchema>[]> {
-    let pages = examRowsBySession.get(session);
+  function reportScope(session: AuthSession): string {
+    const data = session.providerContext;
+    return JSON.stringify([
+      session.accountId,
+      session.accessToken,
+      data?.reportUserId ?? data?.portalUserId,
+      data?.studentId,
+      data?.schoolId,
+      data?.classId,
+    ]);
+  }
+
+  function examRowsOf(session: AuthSession) {
+    const key = reportScope(session);
+    let pages = examRowsBySession.get(key);
     if (!pages) {
       pages = new Map();
-      examRowsBySession.set(session, pages);
+      examRowsBySession.set(key, pages);
+      if (examRowsBySession.size > 8) {
+        const oldest = examRowsBySession.keys().next();
+        if (!oldest.done) examRowsBySession.delete(oldest.value);
+      }
     }
     return pages;
   }
@@ -754,6 +776,52 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
       options,
     );
     return parse(schema, data, label);
+  }
+
+  async function loadOwnPaper(
+    session: AuthSession,
+    paper: { examId: string; statId: number; courseId: number; paperId?: string },
+    options?: ProviderRequestOptions,
+    refresh = false,
+  ): Promise<PaperStudent | undefined> {
+    throwIfAborted(options?.signal);
+    assertSession(session);
+    const studentId = sessionStudentId(session);
+    const { examId, statId, courseId, paperId } = paper;
+    const key = `${reportScope(session)}:${JSON.stringify([examId, statId, courseId, paperId])}`;
+    const previous = ownPaperCache.get(key)?.value;
+    if (!refresh && previous && previous.expiresAt > Date.now()) return previous.student;
+
+    const entry = { value: previous };
+    ownPaperCache.delete(key);
+    ownPaperCache.set(key, entry);
+    if (ownPaperCache.size > 64) {
+      const oldest = ownPaperCache.keys().next().value;
+      if (oldest !== undefined) ownPaperCache.delete(oldest);
+    }
+    try {
+      const roster = await reportRequest(
+        session,
+        '/api/analysis/data/exam/student/weChat/paper/question',
+        paperRosterSchema,
+        { examId, statId, courseId, ...(paperId ? { paperId } : {}) },
+        options,
+        '单科成绩',
+      );
+      throwIfAborted(options?.signal);
+      const row = roster.student?.find(
+        (candidate) =>
+          paperStudentIdentitySchema.safeParse(candidate).data?.studentId === studentId,
+      );
+      const student = row === undefined ? undefined : parse(paperStudentSchema, row, '单科成绩');
+      if (ownPaperCache.get(key) === entry)
+        entry.value =
+          student === undefined ? undefined : { student, expiresAt: Date.now() + 60_000 };
+      return student;
+    } catch (error) {
+      if (ownPaperCache.get(key) === entry) ownPaperCache.delete(key);
+      throw error;
+    }
   }
 
   /** 可选端点：失败按“平台未提供该数据”处理，但会话过期与取消必须上抛。 */
@@ -998,30 +1066,59 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
     );
   }
 
+  async function fetchExamPage(
+    session: AuthSession,
+    pageNo: number,
+    options?: ProviderRequestOptions,
+  ): Promise<z.infer<typeof examListSchema>> {
+    const pages = examRowsOf(session);
+    const entry = { ...(pages.get(pageNo) ?? { rows: [], expiresAt: 0 }) };
+    if (pageNo <= examLookupPages) pages.set(pageNo, entry);
+    const data = await reportRequest(
+      session,
+      '/api/exam/plan/student/all',
+      examListSchema,
+      {
+        schoolId: session.providerContext?.schoolId,
+        pageNo,
+        pageSize: examPageSize,
+        examType: examTypes,
+      },
+      options,
+      '考试列表',
+    );
+    throwIfAborted(options?.signal);
+    // 刷新首页成功后旧页码可能整体错位。已注销的会话不会重新写入缓存。
+    if (pages.get(pageNo) === entry) {
+      if (pageNo === 1) pages.clear();
+      pages.set(pageNo, {
+        rows: data.exam.map(({ examId, stat }) => ({ examId, stat })),
+        expiresAt: Date.now() + 60_000,
+      });
+    }
+    return data;
+  }
+
   /** 在考试列表中定位一场考试（最多翻 5 页），读取赋分/原始分等列表级字段。 */
   async function findExamStat(
     session: AuthSession,
     examId: string,
+    statId: number,
+    allowExamStat: boolean,
     options?: ProviderRequestOptions,
   ): Promise<z.infer<typeof examStatSchema>['stat']> {
-    const context = session.providerContext ?? {};
     const pages = examRowsOf(session);
-    for (let pageNo = 1; pageNo <= 5; pageNo += 1) {
-      let rows = pages.get(pageNo);
-      if (!rows) {
-        const data = await reportRequest(
-          session,
-          '/api/exam/plan/student/all',
-          examListSchema,
-          { schoolId: context.schoolId, pageNo, pageSize: examPageSize, examType: examTypes },
-          options,
-          '考试列表',
-        );
-        rows = data.exam;
-        pages.set(pageNo, rows);
-      }
+    for (let pageNo = 1; pageNo <= examLookupPages; pageNo += 1) {
+      const cached = pages.get(pageNo);
+      const rows =
+        cached && cached.expiresAt > Date.now()
+          ? cached.rows
+          : (await fetchExamPage(session, pageNo, options)).exam;
       const row = rows.find((item) => item.examId === examId);
-      if (row) return row.stat;
+      if (row)
+        return row.stat?.statId === statId || (allowExamStat && row.stat?.statId === 0)
+          ? row.stat
+          : undefined;
       if (rows.length < examPageSize) return undefined;
     }
     return undefined;
@@ -1120,18 +1217,30 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
       options,
       '答题卡任务',
     );
+    let retried = false;
     for (let attempt = 0; attempt < pollAttempts; attempt += 1) {
       throwIfAborted(options?.signal);
       await new Promise((resolve) => setTimeout(resolve, pollDelay));
       throwIfAborted(options?.signal);
-      const poll = await reportRequest(
-        session,
-        '/api/common/my/async',
-        asyncPollSchema,
-        { uuid: start.uuid },
-        options,
-        '答题卡结果',
-      );
+      let poll: z.infer<typeof asyncPollSchema>;
+      try {
+        poll = await reportRequest(
+          session,
+          '/api/common/my/async',
+          asyncPollSchema,
+          { uuid: start.uuid },
+          options,
+          '答题卡结果',
+        );
+      } catch (error) {
+        throwIfAborted(options?.signal);
+        if (!(error instanceof ProviderError) || !error.retryable) throw error;
+        // 只在当前任务的轮询预算内重试一次，避免 Query 重放创建任务的请求。
+        if (retried || attempt + 1 === pollAttempts)
+          throw new ProviderError(error.code, error.message);
+        retried = true;
+        continue;
+      }
       if (poll.status === 40 || poll.status === 30) {
         const data = poll.data;
         if (!data) return undefined;
@@ -1142,7 +1251,7 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
       if (poll.status >= 50)
         throw new ProviderError('UNKNOWN', `${providerName}答题卡生成失败，请稍后重试`);
     }
-    throw new ProviderError('NETWORK', `${providerName}答题卡生成超时，请稍后重试`, true);
+    throw new ProviderError('NETWORK', `${providerName}答题卡生成超时，请稍后重试`);
   }
 
   function sheetUrlsOf(
@@ -1168,8 +1277,7 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
   return {
     metadata: {
       id: providerId,
-      name: providerName,
-      remark: '好专业/懂你教育',
+      ...providerLabels[providerId],
       description: '查询官方考试报告、单科成绩与答题卡（家长手机号登录）。',
       officialDomain: portalHost,
     },
@@ -1225,31 +1333,17 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
     },
     async getExamList(session, page = {}, options) {
       assertSession(session);
-      const context = session.providerContext ?? {};
       const offset = Math.max(0, page.offset ?? 0);
       const pageNo = Math.floor(offset / examPageSize) + 1;
-      const fetchPage = async (index: number) => {
-        // 每个会话的列表页都真实请求一次并写回缓存：下拉刷新/重新进入列表应看到平台的新数据。
-        const data = await reportRequest(
-          session,
-          '/api/exam/plan/student/all',
-          examListSchema,
-          {
-            schoolId: context.schoolId,
-            pageNo: index,
-            pageSize: examPageSize,
-            examType: examTypes,
-          },
-          options,
-          '考试列表',
-        );
-        examRowsOf(session).set(index, data.exam);
-        return data.exam;
-      };
+      // 列表入口始终向平台获取最新数据。
       const start = offset % examPageSize;
-      let rows = await fetchPage(pageNo);
-      if (start > 0) rows = [...rows, ...(await fetchPage(pageNo + 1))];
-      return rows.slice(start, start + examPageSize).map((row): ExamSummary => {
+      let { exam: rows, totalCount } = await fetchExamPage(session, pageNo, options);
+      if (start > 0 && offset - start + rows.length !== totalCount) {
+        const next = await fetchExamPage(session, pageNo + 1, options);
+        rows = [...rows, ...next.exam];
+        if (totalCount !== next.totalCount) totalCount = undefined;
+      }
+      const items = rows.slice(start, start + examPageSize).map((row): ExamSummary => {
         const summary: ExamSummary = { id: row.examId, name: row.examName };
         const date = formatExamDate(row.startDate ?? row.endDate);
         if (date) summary.date = date;
@@ -1258,6 +1352,9 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
         if (row.stat?.resultStatus === 0) summary.hasResult = true;
         return summary;
       });
+      // 平台有时省略总数。只在总数和返回行吻合时结束，不能仅凭短页截断。
+      const atEnd = offset + items.length === totalCount && start + items.length === rows.length;
+      return items.length && atEnd ? Object.assign(items, { hasNextPage: false }) : items;
     },
     async getExamResult(session, examId, options) {
       assertSession(session);
@@ -1342,7 +1439,7 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
             '学科得分率',
           ),
         ),
-        optional(findExamStat(session, examId, options)),
+        optional(findExamStat(session, examId, primary.statId, primary === stats[0], options)),
         // 总分分数段：同时给出本人总分、参与人数与分布，statId=0 即原始总分口径。
         optional(
           reportRequest(
@@ -1369,33 +1466,17 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
       const rows = rankInfo?.scoreRanking ?? [];
       const totalRow = rows.find((row) => row.courseId === undefined);
       const courseRows = rows.filter((row) => row.courseId !== undefined);
-      const ownStudentId = sessionStudentId(session);
-      const paperQuestionCache = new Map<
-        string,
-        Promise<z.infer<typeof paperQuestionSchema> | undefined>
-      >();
+      const paperQuestionCache = new Map<string, Promise<PaperStudent | undefined>>();
       const paperQuestionOf = (
         statId: number,
         courseId: number,
         paperId?: string,
-      ): Promise<z.infer<typeof paperQuestionSchema> | undefined> => {
+      ): Promise<PaperStudent | undefined> => {
         const key = `${statId}:${courseId}:${paperId ?? ''}`;
         const cached = paperQuestionCache.get(key);
         if (cached) return cached;
         const request = optional(
-          reportRequest(
-            session,
-            '/api/analysis/data/exam/student/weChat/paper/question',
-            paperQuestionSchema,
-            {
-              examId,
-              statId,
-              courseId,
-              ...(paperId ? { paperId } : {}),
-            },
-            options,
-            '单科成绩',
-          ),
+          loadOwnPaper(session, { examId, statId, courseId, paperId }, options, true),
         );
         paperQuestionCache.set(key, request);
         return request;
@@ -1409,8 +1490,7 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
                 const course = courseForStat(stat.statName, courses);
                 if (!course || courseRows.some((row) => row.courseId === course.courseId))
                   return undefined;
-                const paper = await paperQuestionOf(stat.statId, course.courseId, course.paperId);
-                const own = paper?.student?.find((row) => row.studentId === ownStudentId);
+                const own = await paperQuestionOf(stat.statId, course.courseId, course.paperId);
                 const maxScore = own?.questions?.reduce(
                   (total, question) => total + (question.scoreValue ?? 0),
                   0,
@@ -1467,8 +1547,7 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
       if (uncoveredCourses.length) {
         const fetched = await Promise.all(
           uncoveredCourses.map(async (course) => {
-            const paper = await paperQuestionOf(primary.statId, course.courseId, course.paperId);
-            const own = paper?.student?.find((row) => row.studentId === ownStudentId);
+            const own = await paperQuestionOf(primary.statId, course.courseId, course.paperId);
             if (own) {
               const maxScore = own.questions?.reduce(
                 (total, question) => total + (question.scoreValue ?? 0),
@@ -1580,18 +1659,11 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
         classList.find((item) => item.classId === session.providerContext?.classId) ?? classList[0];
       const sectionTotal = schoolRow?.totalScore ?? classRow?.totalScore ?? undefined;
       // 赋分考试：列表 stat 同时给出赋分（totalScore）与原始分（originalScore），报表侧只有赋分。
-      const rankedTotal =
-        totalRow?.totalScore !== undefined
-          ? roundScore(totalRow.totalScore)
-          : listStat?.scoreChange === true && listStat.totalScore !== undefined
-            ? roundScore(listStat.totalScore)
-            : undefined;
+      const reportTotal = totalRow?.totalScore ?? sectionTotal;
+      const fallbackTotal = listStat?.scoreChange === true ? listStat.totalScore : undefined;
       // 分数段接口自带本人总分，是平台下发的官方值；display 关闭分数时仍用它兜底（产品取舍）。
-      const convertedTotal =
-        rankedTotal ??
-        (sectionTotal !== undefined && sectionTotal !== null
-          ? roundScore(sectionTotal)
-          : undefined);
+      const effectiveTotal = reportTotal ?? fallbackTotal;
+      const convertedTotal = effectiveTotal == null ? undefined : roundScore(effectiveTotal);
       let totalScore = convertedTotal;
       const subjectMaxSum =
         subjects.length > 0 &&
@@ -1601,9 +1673,9 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
           : undefined;
       let maxTotalScore =
         numberFromValue(totalRow?.fullMark) ??
+        numberFromValue(schoolRow?.fullMark ?? classRow?.fullMark) ??
         numberFromValue(listStat?.fullMark) ??
-        subjectMaxSum ??
-        numberFromValue(schoolRow?.fullMark);
+        subjectMaxSum;
       let derivedTotal = false;
       // 平台没有下发总分时（校内科考试常见：display 关闭分数且 scoreRankInfo 无行），
       // 若所有科目的分数与满分齐全，则用各科合计作为主分数，并在页面顶部说明来源。
@@ -1726,6 +1798,7 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
         examName: info?.examName ?? '考试报告',
         ...(info?.examName ? {} : { examNameIsFallback: true }),
         subjects,
+        resolvedReportId: String(primary.statId),
         reports: stats.map((item) => ({ id: String(item.statId), name: item.statName })),
       };
       if (isRegionalExam) result.isUnion = true;
@@ -1754,25 +1827,18 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
       assertSession(session);
       const target = parseSubjectId(subjectId, cachedResult);
       const courses = await optional(coursesOf(session, examId, target.statId, options));
-      const paperId =
-        target.paperId ?? courses?.find((course) => course.courseId === target.courseId)?.paperId;
-      const paper = await reportRequest(
-        session,
-        '/api/analysis/data/exam/student/weChat/paper/question',
-        paperQuestionSchema,
-        {
-          examId,
-          statId: target.statId,
-          courseId: target.courseId,
-          ...(paperId ? { paperId } : {}),
-        },
-        options,
-        '单科成绩',
-      );
-      // 该接口返回整班数据，只保留本人那一条，其余立即丢弃。
-      const paperOwn = paper.student?.find((row) => row.studentId === sessionStudentId(session));
-      const [analyses, sectionsData, classSectionsData, rankInfo, errors, baseIndex] =
+      const course = courses?.find((item) => item.courseId === target.courseId);
+      const paperId = target.paperId ?? course?.paperId;
+      // 只有实时科目列表仍能确认相同试卷时，才复用本人逐题数据。
+      const confirmedPaper = course !== undefined && course.paperId === paperId;
+      const [paperOwn, analyses, sectionsData, classSectionsData, rankInfo, errors, baseIndex] =
         await Promise.all([
+          loadOwnPaper(
+            session,
+            { examId, statId: target.statId, courseId: target.courseId, paperId },
+            options,
+            !confirmedPaper,
+          ),
           optional(
             reportRequest(
               session,
@@ -1863,7 +1929,6 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
       if (!own)
         throw new ProviderError('RESTRICTED', `${providerName}未返回本人该科目的数据，请核对账号`);
 
-      const course = courses?.find((item) => item.courseId === target.courseId);
       const subject = course?.courseName ?? own.courseName ?? '未命名科目';
       // 平台画像：`result/question/analysis` 的部分考试（如区域赋分）finallyScore 全为 0，
       // 真实的逐题得分与客观题正确答案在 error/analysis；两者按题号合并，得分以 error 为准。
@@ -1973,6 +2038,7 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
             scope: '班级',
             ...(average !== undefined ? { averageScore: average } : {}),
             ...(classRank ? { rank: classRank.rank } : {}),
+            ...(estimatedClass ? { rankMax: estimatedClass.rankMax, estimate: true } : {}),
             ...(classRank?.total !== undefined
               ? { participantCount: classRank.total }
               : rankRow?.classRankNumber !== undefined
@@ -1990,6 +2056,7 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
             scope: '年级',
             ...(average !== undefined ? { averageScore: average } : {}),
             ...(gradeRank ? { rank: gradeRank.rank } : {}),
+            ...(estimatedGrade ? { rankMax: estimatedGrade.rankMax, estimate: true } : {}),
             ...(gradeRank?.total !== undefined
               ? { participantCount: gradeRank.total }
               : rankRow?.schoolRankNumber !== undefined
@@ -2040,6 +2107,7 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
 
       const detail: SubjectDetail = {
         subjectId,
+        displaySubjectId: String(target.courseId),
         subject,
         providerContext: {
           statId: String(target.statId),
@@ -2082,8 +2150,10 @@ export function createXiaolixuebanProvider(options: XiaolixuebanOptions = {}): S
     async logout(session) {
       if (session.providerId !== providerId) return;
       revoked.add(session);
-      // 立即释放该会话的列表页缓存，不等待 WeakMap 回收。
-      examRowsBySession.delete(session);
+      const identity = reportScope(session);
+      examRowsBySession.delete(identity);
+      const scope = `${identity}:`;
+      for (const key of ownPaperCache.keys()) if (key.startsWith(scope)) ownPaperCache.delete(key);
       try {
         await requestWithTimeout(
           transport,

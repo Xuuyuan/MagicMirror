@@ -146,7 +146,7 @@ it('shows both students, saves only on confirmation, and removes only this accou
   );
   expect(mockClient.getQueryData(['account', 'account-b', 'r1', 'exams'])).toEqual(['other-exam']);
   expect(mockReload).toHaveBeenCalled();
-  expect(mockSwitch).toHaveBeenCalledWith('account-a');
+  expect(mockSwitch).toHaveBeenCalledWith('account-a', expect.any(Function));
   expect(mockReplace).toHaveBeenCalledWith('/');
 });
 it('cancels without saving or clearing caches', async () => {
@@ -156,6 +156,22 @@ it('cancels without saving or clearing caches', async () => {
   expect(attempt.commit).not.toHaveBeenCalled();
   expect(mockBack).toHaveBeenCalled();
   expect(mockClient.getQueryData(['account', 'account-a', 'r1', 'exams'])).toEqual(['old-exam']);
+});
+it('does not activate the saved account when the login screen closes during reload', async () => {
+  await prepare();
+  let finish!: () => void;
+  mockReload.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await click('确认替换学生并保存');
+  await act(async () => root.render(null));
+  await act(async () => finish());
+  expect(attempt.commit).toHaveBeenCalled();
+  expect(mockSwitch).not.toHaveBeenCalled();
+  expect(mockReplace).not.toHaveBeenCalled();
 });
 it('keeps caches and displays the error when persistence fails', async () => {
   jest.mocked(attempt.commit).mockRejectedValueOnce(new Error('fictional storage failure'));

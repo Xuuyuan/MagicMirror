@@ -2,9 +2,11 @@ import { View } from 'react-native';
 import { Text, useTheme } from 'react-native-paper';
 import Svg, { Circle, G, Line, Polygon, Text as SvgText } from 'react-native-svg';
 import type { RadarReport } from './domain/models';
+import { bentoTokens, radius as themeRadius } from './theme';
 
 export function RadarChart({ data }: { data: RadarReport }) {
   const theme = useTheme();
+  const tokens = bentoTokens(theme);
   const colors = [
     theme.colors.primary,
     theme.colors.tertiary,
@@ -44,8 +46,8 @@ export function RadarChart({ data }: { data: RadarReport }) {
               key={value}
               points={data.axes.map((_, index) => coordinates(index, value)).join(' ')}
               fill="none"
-              stroke={theme.colors.outline}
-              strokeWidth={1}
+              stroke={theme.colors.outlineVariant}
+              strokeWidth={0.8}
             />
           ))}
           {data.scale?.reference !== undefined && (
@@ -87,7 +89,7 @@ export function RadarChart({ data }: { data: RadarReport }) {
                       .map((value, index) => coordinates(index, value!))
                       .join(' ')}
                     fill={color}
-                    fillOpacity={0.08}
+                    fillOpacity={seriesIndex === 0 ? 0.14 : 0.06}
                     stroke={color}
                     strokeWidth={2}
                     strokeDasharray={seriesIndex === 0 ? undefined : `${6 - seriesIndex} 3`}
@@ -115,8 +117,10 @@ export function RadarChart({ data }: { data: RadarReport }) {
                       <Circle
                         cx={position.x}
                         cy={position.y}
-                        r={3}
+                        r={3.5}
                         fill={color}
+                        stroke={tokens.card}
+                        strokeWidth={1.5}
                         accessibilityLabel={
                           data.scale
                             ? `${data.axes[index]} ${series.label}${value}`
@@ -146,11 +150,27 @@ export function RadarChart({ data }: { data: RadarReport }) {
           })}
         </Svg>
       </View>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 12 }}>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8 }}>
         {data.series.map((series, index) => (
-          <View key={series.label} style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+          <View
+            key={series.label}
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 6,
+              paddingHorizontal: 10,
+              paddingVertical: 4,
+              borderRadius: themeRadius.pill,
+              backgroundColor: tokens.subtleSurface,
+            }}
+          >
             <View
-              style={{ width: 16, height: 3, backgroundColor: colors[index % colors.length] }}
+              style={{
+                width: 12,
+                height: 3,
+                borderRadius: 2,
+                backgroundColor: colors[index % colors.length],
+              }}
             />
             <Text variant="labelMedium">{series.label}</Text>
           </View>

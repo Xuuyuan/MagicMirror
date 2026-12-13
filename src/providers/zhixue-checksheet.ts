@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { AnswerSheet, QuestionScore } from '../domain/models';
+import type { AnswerSheet, ImageRegion, QuestionScore, SubjectScore } from '../domain/models';
 import { ProviderError } from '../domain/models';
 import { numericScore, parseValidated } from './codec';
 import { zhixueRegions } from './zhixue-regions';
@@ -8,7 +8,36 @@ const metric = z.union([z.number().finite(), z.string()]).nullish();
 const topicNumber = z.union([z.number().int().positive(), z.string().min(1)]);
 // Official subtopic identifiers may be negative sentinel integers; they are not scores.
 const subTopicIndex = z.union([z.number().int(), z.string()]);
-const subTopicSchema = z.object({ subTopicIndex: subTopicIndex.optional(), score: metric });
+const subTopicSchema = z.object({
+  subTopicIndex: subTopicIndex.optional(),
+  score: metric,
+  stepRecords: z
+    .array(
+      z.object({ stepNum: z.number().int().positive(), score: z.number().finite().nonnegative() }),
+    )
+    .min(1)
+    .max(100)
+    .optional()
+    .catch(undefined),
+});
+
+function verifiedSteps(record: z.infer<typeof topicSchema>, titles?: Record<string, unknown>) {
+  const steps = record.subTopics?.length === 1 ? record.subTopics[0].stepRecords : undefined;
+  const total = score(record.score);
+  if (!steps || total === undefined || steps.some((step, i) => step.stepNum !== i + 1))
+    return undefined;
+  const sum = steps.reduce((value, step) => value + step.score, 0);
+  if (Math.abs(sum - total) >= 1e-6) return undefined;
+  const subIndex = record.subTopics?.[0].subTopicIndex;
+  return steps.map(({ stepNum, score }) => {
+    const title =
+      record.topicNumber != null && subIndex != null
+        ? titles?.[`${record.topicNumber}(${subIndex})(${stepNum})`]
+        : undefined;
+    const label = typeof title === 'string' ? title.trim() : '';
+    return { label: label || `第${stepNum}步`, score };
+  });
+}
 const topicSchema = z.object({
   topicNumber: topicNumber.optional(),
   dispTitle: z.union([z.string(), z.number()]).nullish(),
@@ -58,12 +87,14 @@ const cutBlockSchema = z
   )
   .max(10000);
 const responseSchema = z.object({
+  markingTopicDetail: z.record(z.string(), z.unknown()).optional().catch(undefined),
   sheetDatas: z.unknown().optional(),
   sheetImages: z.unknown().optional(),
   cutBlockDetail: z.unknown().optional(),
   showSingleTopicScore: z.boolean().optional(),
   examType: z.string().optional(),
 });
+const imageResponseSchema = responseSchema.pick({ sheetImages: true });
 
 function parse<T>(schema: z.ZodType<T>, value: unknown, section: string): T {
   const result = schema.safeParse(value);
@@ -126,40 +157,46 @@ function questionKinds(location: unknown): Map<number, QuestionScore['kind']> {
   return kinds;
 }
 
-function answerRegions(
-  data: z.infer<typeof responseSchema>,
-  sheetData: z.infer<typeof sheetDataSchema>,
-): ReturnType<typeof zhixueRegions> {
-  try {
-    return zhixueRegions(
-      sheetData.answerSheetLocationDTO,
-      sheetData.userAnswerRecordDTO.answerRecordDetails.length,
-      zhixueSheets(data, '', '').length,
-    );
-  } catch {
-    // Optional image/geometry metadata must not break existing question scores.
-    return new Map();
-  }
-}
+/** 仅保留可见题目的区域、页序和标题。签名地址始终使用本次接口响应。 */
+export type ZhixueQuestionIndex = Map<
+  string,
+  { pageIndex: number; region: ImageRegion; caption: string }[]
+>;
 
-/** The official checksheet uses JSON strings for images, records and cut blocks. */
-export function zhixueQuestions(raw: unknown): {
+function parseSheet(
+  raw: unknown,
+  subjectId: string,
+  subject: string,
+  questionIndex?: ZhixueQuestionIndex,
+  requestedId?: string,
+): {
   questions: QuestionScore[];
   questionNotice?: string;
+  images: AnswerSheet[];
 } {
   const data = parse(responseSchema, raw, '响应');
+  let images: AnswerSheet[] = [];
+  try {
+    images = zhixueSheets(data, subjectId, subject);
+  } catch (error) {
+    // 图片元数据不可用时保留逐题成绩，图片错误由独立整页查询处理。
+    if (!(error instanceof ProviderError)) throw error;
+  }
   if (data.showSingleTopicScore !== true || data.examType === 'homework_no_scoring') {
     return {
+      images,
       questions: [],
       questionNotice: '智学网未开放本场考试的单题得分，可单独查看已开放的答题卡。',
     };
   }
   if (data.sheetDatas == null || data.sheetDatas === '')
-    return { questions: [], questionNotice: '智学网暂无逐题得分记录，可单独查看答题卡。' };
+    return { images, questions: [], questionNotice: '智学网暂无逐题得分记录，可单独查看答题卡。' };
   const sheetData = parse(sheetDataSchema, json(data.sheetDatas, 'sheetDatas'), '逐题记录');
   const records = sheetData.userAnswerRecordDTO.answerRecordDetails;
   const kinds = questionKinds(sheetData.answerSheetLocationDTO);
-  const regions = answerRegions(data, sheetData);
+  const regions = images.length
+    ? zhixueRegions(sheetData.answerSheetLocationDTO, records.length, images.length)
+    : undefined;
   const imageOwners = new Map<string, number>();
   const regionKeys = new Map<number, string>();
   records.forEach((record, index) => {
@@ -167,7 +204,7 @@ export function zhixueQuestions(raw: unknown): {
     const kind = kinds.get(index) ?? (record.answerType === 's02Image' ? 'subjective' : undefined);
     if (kind !== 'subjective' || (record.answerType != null && record.answerType !== 's02Image'))
       return;
-    const entries = regions.get(index);
+    const entries = regions?.get(index);
     if (!entries?.length) return;
     const key = JSON.stringify(entries.map((entry) => [entry.pageIndex, entry.region]));
     regionKeys.set(index, key);
@@ -177,6 +214,18 @@ export function zhixueQuestions(raw: unknown): {
     data.cutBlockDetail == null || data.cutBlockDetail === ''
       ? []
       : parse(cutBlockSchema, json(data.cutBlockDetail, 'cutBlockDetail'), '子题');
+  type Cut = (typeof blocks)[number]['cutBlocks'][number];
+  const cuts = new Map<string, Map<string, Cut>>();
+  for (const block of blocks) {
+    const key = String(block.topicNumber);
+    if (cuts.has(key)) continue;
+    const children = new Map<string, Cut>();
+    for (const cut of block.cutBlocks) {
+      const subId = String(cut.subTopicIndex);
+      if (!children.has(subId)) children.set(subId, cut);
+    }
+    cuts.set(key, children);
+  }
   const questions: QuestionScore[] = [];
   records.forEach((record, index) => {
     if (record.isCandidate && !record.isSelected) return;
@@ -190,13 +239,13 @@ export function zhixueQuestions(raw: unknown): {
           ? 'subjective'
           : undefined);
     const myAnswer = kind === 'objective' ? optionAnswer(record.answer) : undefined;
+    const stepScores =
+      kind === 'subjective' ? verifiedSteps(record, data.markingTopicDetail) : undefined;
     const children =
       (record.subTopics ?? []).length > 1
         ? record.subTopics!.map((sub, subIndex): QuestionScore => {
             const subId = String(sub.subTopicIndex ?? subIndex);
-            const block = blocks
-              .find((item) => String(item.topicNumber) === id)
-              ?.cutBlocks.find((item) => String(item.subTopicIndex) === subId);
+            const block = cuts.get(id)?.get(subId);
             return {
               id: `${id}.${subId}`,
               label: String(block?.dispTopic ?? `${label}(${subIndex + 1})`),
@@ -208,6 +257,25 @@ export function zhixueQuestions(raw: unknown): {
         : undefined;
     const regionKey = regionKeys.get(index);
     const hasAnswerRegion = regionKey !== undefined && imageOwners.get(regionKey) === index;
+    if (
+      questionIndex &&
+      hasAnswerRegion &&
+      (requestedId === undefined || requestedId === id) &&
+      !questionIndex.has(id)
+    ) {
+      const entries = regions?.get(index) ?? [];
+      questionIndex.set(
+        id,
+        entries.map(({ pageIndex, region, questionIndices }) => {
+          const labels = questionIndices.map((i) =>
+            String(records[i].dispTitle ?? records[i].topicNumber ?? i + 1).trim(),
+          );
+          const caption =
+            labels.length > 1 ? `第${labels.join('、')}题（合并作答区域）` : `第${label}题`;
+          return { pageIndex, region, caption };
+        }),
+      );
+    }
     questions.push({
       id,
       label,
@@ -215,13 +283,33 @@ export function zhixueQuestions(raw: unknown): {
       maxScore: score(record.standardScore),
       ...(kind ? { kind } : {}),
       ...(myAnswer ? { myAnswer } : {}),
+      ...(stepScores ? { stepScores } : {}),
       ...(hasAnswerRegion ? { providerContext: { answerImageAvailable: 'true' } } : {}),
       ...(children?.length ? { children } : {}),
     });
   });
   return {
+    images,
     questions,
     ...(!questions.length ? { questionNotice: '智学网暂无逐题得分记录，可单独查看答题卡。' } : {}),
+  };
+}
+
+export function zhixueQuestions(
+  raw: unknown,
+  subject?: Pick<SubjectScore, 'id' | 'subject'>,
+  questionIndex?: ZhixueQuestionIndex,
+): { questions: QuestionScore[]; questionNotice?: string; answerSheets?: AnswerSheet[] } {
+  const { questions, questionNotice, images } = parseSheet(
+    raw,
+    subject?.id ?? '',
+    subject?.subject ?? '',
+    questionIndex,
+  );
+  return {
+    questions,
+    ...(questionNotice ? { questionNotice } : {}),
+    ...(subject && images.length ? { answerSheets: images } : {}),
   };
 }
 
@@ -287,12 +375,17 @@ export function zhixueQuestionAnswers(
 }
 
 /** Raw scans only. The website draws score/stroke annotations separately. */
-export function zhixueSheets(raw: unknown, subjectId: string, subject: string): AnswerSheet[] {
-  const data = parse(responseSchema, raw, '响应');
-  if (data.sheetImages == null || data.sheetImages === '') return [];
+export function zhixueSheets(
+  raw: unknown,
+  subjectId: string,
+  subject: string,
+  version: 'legacy' | 'v25' = 'legacy',
+): AnswerSheet[] {
+  const data = parse(imageResponseSchema, raw, '响应');
+  if (version === 'legacy' && (data.sheetImages == null || data.sheetImages === '')) return [];
   const images = parse(
     z.array(z.string().url()).max(1000),
-    json(data.sheetImages, 'sheetImages'),
+    version === 'v25' ? data.sheetImages : json(data.sheetImages, 'sheetImages'),
     '图片列表',
   );
   return images.map((value) => {
@@ -312,30 +405,23 @@ export function zhixueQuestionSheets(
   subject: string,
   questionId: string,
 ): AnswerSheet[] {
-  const question = zhixueQuestions(raw).questions.find(
-    (item) =>
-      item.id === questionId &&
-      item.kind === 'subjective' &&
-      item.providerContext?.answerImageAvailable === 'true',
-  );
-  if (!question)
+  const index: ZhixueQuestionIndex = new Map();
+  const { images } = parseSheet(raw, subjectId, subject, index, questionId);
+  return indexedQuestionSheets(index, images, questionId);
+}
+
+export function indexedQuestionSheets(
+  index: ZhixueQuestionIndex,
+  images: AnswerSheet[],
+  questionId: string,
+): AnswerSheet[] {
+  const entries = index.get(questionId);
+  if (!entries?.length)
     throw new ProviderError('NOT_FOUND', '智学网暂无此题可定位的作答区域，可返回查看整页答题卡');
-  const data = parse(responseSchema, raw, '响应');
-  const sheetData = parse(sheetDataSchema, json(data.sheetDatas, 'sheetDatas'), '逐题记录');
-  const index = sheetData.userAnswerRecordDTO.answerRecordDetails.findIndex(
-    (record, i) => String(record.topicNumber ?? i + 1) === questionId,
-  );
-  const regions = answerRegions(data, sheetData).get(index);
-  if (!regions?.length)
-    throw new ProviderError('NOT_FOUND', '智学网暂无此题完整的作答区域，可返回查看整页答题卡');
-  const images = zhixueSheets(data, subjectId, subject);
-  return regions.map((entry) => {
-    const labels = entry.questionIndices.map((recordIndex) => {
-      const record = sheetData.userAnswerRecordDTO.answerRecordDetails[recordIndex];
-      return String(record.dispTitle ?? record.topicNumber ?? recordIndex + 1).trim();
-    });
-    const caption =
-      labels.length > 1 ? `第${labels.join('、')}题（合并作答区域）` : `第${question.label}题`;
-    return { ...images[entry.pageIndex], subject: `${subject} · ${caption}`, region: entry.region };
+  return entries.map(({ pageIndex, region, caption }) => {
+    const sheet = images[pageIndex];
+    if (!sheet)
+      throw new ProviderError('NOT_FOUND', '智学网暂无此题完整的作答区域，可返回查看整页答题卡');
+    return { ...sheet, subject: `${sheet.subject} · ${caption}`, region: { ...region } };
   });
 }

@@ -259,6 +259,41 @@ describe('Septnet Provider（无网络）', () => {
     });
   });
 
+  it('延后补充联考属性，仅在当前会话明确开放后请求，保留取消和登录错误', async () => {
+    const session: AuthSession = {
+      providerId: 'septnet',
+      accountId: 'fictional',
+      accessToken: 'TEST_TOKEN_0123456789',
+      providerContext: { schoolGuid: 'SCHOOL-GUID-0001', grade: 'a10' },
+    };
+    const { provider, transport } = setup([
+      obfuscated(examList),
+      { status: 401 },
+      sealed(subjects),
+      obfuscated({ list: [{ ...examList.list[0], authView: 2 }] }),
+    ]);
+    const [open, locked] = await provider.getExamList(session, {}, { deferExtras: true });
+    expect(open.isUnion).toBeUndefined();
+    expect(await provider.getExamExtras!(session, locked.id)).toEqual({});
+    const other = { ...session, accessToken: 'OTHER_TOKEN_0123456789' };
+    expect(await provider.getExamExtras!(other, open.id)).toEqual({});
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      provider.getExamExtras!(session, open.id, { signal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(transport).toHaveBeenCalledTimes(1);
+    await expect(provider.getExamExtras!(session, open.id)).rejects.toMatchObject({
+      code: 'SESSION_EXPIRED',
+    });
+    expect(await provider.getExamExtras!(session, open.id)).toEqual({ isUnion: false });
+    expect(await provider.getExamExtras!(session, open.id)).toEqual({ isUnion: false });
+    expect(transport).toHaveBeenCalledTimes(3);
+    await provider.getExamList(session, {}, { deferExtras: true });
+    expect(await provider.getExamExtras!(session, open.id)).toEqual({});
+    expect(transport).toHaveBeenCalledTimes(4);
+  });
+
   it('跑通登录/资料/列表/成绩/注销全链路', async () => {
     const profileBody = sealed({
       schoolGuid: 'SCHOOL-GUID-0001',
@@ -431,6 +466,26 @@ describe('Septnet Provider（无网络）', () => {
     const result = await provider.getExamResult(session, 'EXAM-0001-AAAA');
     expect(result.totalScore).toBe(238);
     expect(result.maxTotalScore).toBe(300);
+    expect(result.subjects).toMatchObject([{ subject: '语文', score: 118, maxScore: 150 }]);
+  });
+
+  it.each([undefined, '238'])('总分缺失字段时不使用逐科汇总（总分：%s）', async (score) => {
+    const session: AuthSession = {
+      providerId: 'septnet',
+      accountId: 'fictional',
+      accessToken: 'TEST_TOKEN_0123456789',
+      providerContext: { schoolGuid: 'SCHOOL-GUID-0001', grade: 'a10' },
+    };
+    const { provider } = setup([
+      obfuscated(examList),
+      sealed({ charge: {} }),
+      sealed(subjects),
+      sealed({ km_list: [{ km: '总分', kmTag: -2, score }] }),
+      sealed({ km_info: { score: '118', fullScore: '150' }, km_list: [report.km_list[0]] }),
+    ]);
+    const result = await provider.getExamResult(session, 'EXAM-0001-AAAA');
+    expect(result.totalScore).toBe(score === undefined ? undefined : 238);
+    expect(result.maxTotalScore).toBeUndefined();
     expect(result.subjects).toMatchObject([{ subject: '语文', score: 118, maxScore: 150 }]);
   });
 
@@ -715,6 +770,100 @@ describe('Septnet Provider（无网络）', () => {
     );
   });
 
+  it('优先核对浏览过的页，复用联考标记并实时核对两种答题卡的科目状态', async () => {
+    const session: AuthSession = {
+      providerId: 'septnet',
+      accountId: 'fictional',
+      accessToken: 'TEST_TOKEN_0123456789',
+      providerContext: {
+        loginMethod: 'miniapp',
+        schoolGuid: 'SCHOOL-GUID-0001',
+        grade: 'a10',
+        ruCode: 'fictional-school-code',
+      },
+    };
+    const answerUrls = ['https://static.example.invalid/fictional/sheet.png'];
+    const { provider, transport } = setup([
+      obfuscated(examList),
+      obfuscated(subjects),
+      obfuscated(examList),
+      obfuscated({ config: {}, charge: {} }),
+      obfuscated(subjects),
+      obfuscated(report),
+      obfuscated(subjects),
+      obfuscated({ answerUrls }),
+      obfuscated(subjects),
+      obfuscated({ answerUrls }),
+      obfuscated(examList),
+      obfuscated({
+        ...subjects,
+        list: subjects.list.map((subject) =>
+          subject.km === '语文' ? { ...subject, code: -1 } : subject,
+        ),
+      }),
+    ]);
+    await provider.getExamList(session, { offset: 16 });
+    const examId = 'EXAM-0001-AAAA';
+    const result = await provider.getExamResult(session, examId);
+    expect(result.totalScore).toBe(238);
+    await expect(provider.getAnswerSheets!(session, examId, '语文')).resolves.toMatchObject([
+      { url: answerUrls[0], watermarked: false },
+    ]);
+    await expect(
+      provider.getWatermarkedAnswerSheets!(session, examId, '语文'),
+    ).resolves.toMatchObject([{ url: answerUrls[0], watermarked: true }]);
+    expect((await provider.getExamList(session, { offset: 16 }))[0].isUnion).toBe(false);
+    await expect(provider.getAnswerSheets!(session, examId, '语文')).resolves.toEqual([]);
+    const calls = transport.mock.calls as unknown as [string, RequestInit][];
+    expect(calls.map(([url]) => url.split('/').at(-1))).toEqual([
+      'ClaimExams',
+      'Subjects',
+      'ClaimExams',
+      'Config',
+      'Subjects',
+      'ScoreReport',
+      'Subjects',
+      'AnswerCardUrl',
+      'Subjects',
+      'AnswerCardUrl',
+      'ClaimExams',
+      'Subjects',
+    ]);
+    expect(new URLSearchParams(String(calls[2][1].body)).get('startIndex')).toBe('16');
+  });
+
+  it('旧页不可用时回查第一页并采用平台最新开放状态，新会话不继承旧页位置', async () => {
+    const session: AuthSession = {
+      providerId: 'septnet',
+      accountId: 'fictional',
+      accessToken: 'TEST_TOKEN_0123456789',
+      providerContext: { schoolGuid: 'SCHOOL-GUID-0001', grade: 'a10' },
+    };
+    const exam = { ...examList.list[0], authView: 1 };
+    const moved = { list: [exam] };
+    const { provider, transport } = setup([
+      obfuscated({ list: [{ ...exam, authView: 0 }] }),
+      sealed(subjects),
+      obfuscated(moved),
+      obfuscated(moved),
+    ]);
+    await provider.getExamList(session, { offset: 16 });
+    const examId = exam.examGuid;
+    await expect(
+      provider.getExamResult({ ...session, accessToken: 'TEST_TOKEN_NEW_01234567' }, examId),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    transport.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    await expect(provider.getExamResult(session, examId)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    const calls = transport.mock.calls as unknown as [string, RequestInit][];
+    expect(
+      calls
+        .map(([url]) => new URL(url).searchParams.get('startIndex'))
+        .filter((value) => value !== null),
+    ).toEqual(['16', '0', '16', '0']);
+  });
+
   it('缺少学校/年级上下文时要求重新登录', async () => {
     const session: AuthSession = {
       providerId: 'septnet',
@@ -985,6 +1134,69 @@ describe('Septnet Provider（无网络）', () => {
     subject: '语文',
     imgUrls: ['https://itembank.example.com/p1.jpg', 'https://itembank.example.com/p2.jpg'],
   };
+
+  it('原卷冷开在考试和本人科目状态明确时无需请求成绩报告', async () => {
+    const metadata = {
+      ...subjects,
+      list: subjects.list.map((row) => (row.km === '语文' ? { ...row, srcKm: '语文原卷' } : row)),
+    };
+    const { provider, transport } = setup([
+      obfuscated(examList),
+      sealed({ config: { CloseCF: false }, charge: {} }),
+      sealed(metadata),
+      obfuscated([paperBody]),
+    ]);
+    await expect(
+      provider.getPaperImages!(detailSession, cachedResult.examId, '语文'),
+    ).resolves.toHaveLength(2);
+    const calls = transport.mock.calls as unknown as [string, RequestInit][];
+    expect(calls.map(([url]) => url)).toEqual([
+      expect.stringContaining('ClaimExams'),
+      expect.stringContaining('Question/Config'),
+      expect.stringContaining('Question/Subjects'),
+      expect.stringContaining('QuestionNService/Paper'),
+    ]);
+    expect(new URLSearchParams(String(calls[3][1].body)).get('srcKm')).toBe('语文原卷');
+  });
+
+  it('原卷冷开不能确认科目状态时沿用成绩报告的缺考核对', async () => {
+    const metadata = {
+      ...subjects,
+      list: subjects.list.map((row) => (row.km === '语文' ? { ...row, responseGuid: '' } : row)),
+    };
+    const marks = {
+      km_list: report.km_list.map((row) => (row.km === '语文' ? { ...row, score: '缺考' } : row)),
+    };
+    const { provider, transport } = setup([
+      obfuscated(examList),
+      sealed({ config: { CloseCF: false }, charge: {} }),
+      sealed(metadata),
+      sealed(marks),
+    ]);
+    await expect(
+      provider.getPaperImages!(detailSession, cachedResult.examId, '语文'),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    const calls = transport.mock.calls as unknown as [string, RequestInit][];
+    expect(calls.map(([url]) => url)).toEqual([
+      expect.stringContaining('ClaimExams'),
+      expect.stringContaining('Question/Config'),
+      expect.stringContaining('Question/Subjects'),
+      expect.stringContaining('Question/ScoreReport'),
+    ]);
+  });
+
+  it('原卷冷开保留考试关闭和待认领限制', async () => {
+    const closed = setup([obfuscated(examList), sealed({ config: { CloseCF: true }, charge: {} })]);
+    await expect(
+      closed.provider.getPaperImages!(detailSession, cachedResult.examId, '语文'),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(closed.transport).toHaveBeenCalledTimes(2);
+    const unclaimed = setup([obfuscated(examList)]);
+    await expect(
+      unclaimed.provider.getPaperImages!(detailSession, 'EXAM-0002-AAAA', '语文'),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(unclaimed.transport).toHaveBeenCalledTimes(1);
+  });
 
   it('试卷原卷：按科目请求小程序接口面，token 走参数不走请求头', async () => {
     const { provider, transport } = setup([{ status: 200, message: 'success', data: [paperBody] }]);

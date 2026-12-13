@@ -1,14 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { useLocalSearchParams } from 'expo-router';
-import { useWindowDimensions } from 'react-native';
-import { Button, Menu, Text, TextInput } from 'react-native-paper';
+import { Button, Text, TextInput } from 'react-native-paper';
 import { useAccounts } from '@/src/accounts-context';
 import {
   ProviderError,
   type ExamBindingCandidate,
   type ExamBindingResult,
+  type ExamSummary,
 } from '@/src/domain/models';
+import { InlineSelect } from '@/src/inline-select';
 import { providerRegistry } from '@/src/providers/registry';
 import {
   bindExam,
@@ -17,6 +18,7 @@ import {
   supportsExamBinding,
 } from '@/src/services/exam-binding';
 import { accountQueryKeys } from '@/src/services/queries';
+import { radius } from '@/src/theme';
 import { Screen, Header, Body, Card, LoadingState, backOrHome, showToast } from '@/src/ui';
 
 const errorMessage = (error: unknown) =>
@@ -63,7 +65,6 @@ export default function ExamSearch() {
 export function ExamSearchForm({ accountId, revision }: { accountId: string; revision: string }) {
   const queryClient = useQueryClient();
   const exams = useQuery(searchableExamsQueryOptions(accountId, revision));
-  const { width: screenWidth } = useWindowDimensions();
   const [examMenu, setExamMenu] = useState(false);
   const [examId, setExamId] = useState('');
   const [studentCode, setStudentCode] = useState('');
@@ -114,9 +115,14 @@ export function ExamSearchForm({ accountId, revision }: { accountId: string; rev
     setRefreshError(false);
     setWorking('refresh');
     try {
-      const queryKey = accountQueryKeys.exams(accountId, revision);
-      await queryClient.invalidateQueries({ queryKey, refetchType: 'none' });
-      await queryClient.refetchQueries({ queryKey, type: 'all' }, { throwOnError: true });
+      const lists = { queryKey: accountQueryKeys.exams(accountId, revision) };
+      await queryClient.cancelQueries(lists);
+      queryClient.setQueriesData<InfiniteData<ExamSummary[], number>>(lists, (cached) =>
+        cached && cached.pages.length > 1
+          ? { pages: cached.pages.slice(0, 1), pageParams: cached.pageParams.slice(0, 1) }
+          : undefined,
+      );
+      await queryClient.invalidateQueries({ ...lists, refetchType: 'all' }, { throwOnError: true });
       if (current(request)) {
         showToast(status === 'bound' ? '绑定成功' : '该考试已关联，请在列表查看');
         backOrHome();
@@ -174,8 +180,14 @@ export function ExamSearchForm({ accountId, revision }: { accountId: string; rev
     }
   }
   const locked = working === 'bind' || working === 'refresh';
-  const projects = exams.data ?? [];
-  const selectedExam = projects.find((exam) => exam.id === examId);
+  const projects = useMemo(
+    () => (exams.data ?? []).map((exam) => ({ value: exam.id, label: exam.name })),
+    [exams.data],
+  );
+  const selectedExam = useMemo(
+    () => projects.find((exam) => exam.value === examId),
+    [projects, examId],
+  );
   return (
     <Screen>
       <Header title="搜索考试项目" back />
@@ -210,49 +222,28 @@ export function ExamSearchForm({ accountId, revision }: { accountId: string; rev
               </Card>
             ) : (
               <Card>
-                <Text variant="titleMedium">考试项目</Text>
+                <Text variant="titleMedium" style={{ fontWeight: '700' }}>
+                  考试项目
+                </Text>
                 {!projects.length ? (
                   <Text>学校暂无可查询的考试项目。</Text>
                 ) : (
-                  <Menu
-                    visible={examMenu}
-                    onDismiss={() => setExamMenu(false)}
-                    statusBarHeight={0}
-                    anchorPosition="bottom"
-                    contentStyle={{ width: screenWidth - 64 }}
-                    anchor={
-                      <Button
-                        mode="outlined"
-                        icon="chevron-down"
-                        accessibilityLabel="选择考试项目"
-                        disabled={locked}
-                        onPress={() => setExamMenu(true)}
-                        style={{ width: '100%' }}
-                        contentStyle={{
-                          flexDirection: 'row-reverse',
-                          justifyContent: 'space-between',
-                        }}
-                      >
-                        {selectedExam?.name ?? '请选择考试项目'}
-                      </Button>
-                    }
-                  >
-                    {projects.map((exam) => (
-                      <Menu.Item
-                        key={exam.id}
-                        leadingIcon={exam.id === examId ? 'check' : undefined}
-                        title={exam.name}
-                        disabled={locked}
-                        onPress={() => {
-                          clearPreview();
-                          setExamId(exam.id);
-                          setExamMenu(false);
-                        }}
-                      />
-                    ))}
-                  </Menu>
+                  <InlineSelect
+                    label={selectedExam?.label ?? '请选择考试项目'}
+                    accessibilityLabel="选择考试项目"
+                    value={examId}
+                    options={projects}
+                    disabled={locked}
+                    open={examMenu}
+                    onOpenChange={setExamMenu}
+                    onSelect={(nextExamId) => {
+                      clearPreview();
+                      setExamId(nextExamId);
+                    }}
+                  />
                 )}
                 <TextInput
+                  mode="outlined"
                   label="本人准考证号"
                   accessibilityLabel="本人准考证号"
                   value={studentCode}
@@ -266,6 +257,7 @@ export function ExamSearchForm({ accountId, revision }: { accountId: string; rev
                 />
                 <Button
                   mode="contained"
+                  style={{ borderRadius: radius.md }}
                   disabled={!examId || !studentCode.trim() || !!working}
                   loading={working === 'preview'}
                   onPress={() => void check()}
@@ -276,18 +268,28 @@ export function ExamSearchForm({ accountId, revision }: { accountId: string; rev
             )}
             {candidate ? (
               <Card>
-                <Text variant="titleMedium">请确认考生信息</Text>
+                <Text variant="titleMedium" style={{ fontWeight: '700' }}>
+                  请确认考生信息
+                </Text>
                 <Text>考试：{candidate.examName}</Text>
                 <Text>学校：{candidate.schoolName || '未提供'}</Text>
                 <Text>姓名：{candidate.displayName}</Text>
                 <Text>班级：{candidate.className || '未提供'}</Text>
                 <Text>准考证号：{candidate.studentCode}</Text>
-                <Text>请确认以上是本人信息。点击确认后将绑定至当前账号。</Text>
-                <Button disabled={locked} onPress={clearPreview}>
+                <Text variant="bodySmall" style={{ opacity: 0.72 }}>
+                  请确认以上是本人信息。点击确认后将绑定至当前账号。
+                </Text>
+                <Button
+                  mode="outlined"
+                  style={{ borderRadius: radius.md }}
+                  disabled={locked}
+                  onPress={clearPreview}
+                >
                   返回修改
                 </Button>
                 <Button
                   mode="contained"
+                  style={{ borderRadius: radius.md }}
                   disabled={locked}
                   loading={working === 'bind'}
                   onPress={() => void confirm()}

@@ -1,8 +1,15 @@
 /** @jest-environment jsdom */
 import { act, type ReactNode } from 'react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanupQueryPage, deferred, settle } from './query-test-utils';
+import { InfiniteQueryObserver, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ExamSearchForm } from '../../app/exam-search';
-import { ProviderError, type ExamBindingPreview, type ExamBindingResult } from '../domain/models';
+import {
+  ProviderError,
+  type ExamBindingPreview,
+  type ExamBindingResult,
+  type ExamSummary,
+} from '../domain/models';
+import { nextExamPageOffset } from '../services/exams';
 
 type Root = { render: (element: ReactNode) => void; unmount: () => void };
 const { createRoot } = jest.requireActual<{ createRoot: (element: Element) => Root }>(
@@ -13,8 +20,14 @@ const mockBack = jest.fn();
 const mockPreview = jest.fn();
 const mockBind = jest.fn();
 const mockProjects = jest.fn();
-jest.mock('expo-router', () => ({ useLocalSearchParams: () => ({}) }));
-jest.mock('react-native', () => ({ useWindowDimensions: () => ({ width: 400 }) }));
+jest.mock('expo-router', () => ({
+  useLocalSearchParams: () => ({}),
+  useFocusEffect: jest.requireActual('react').useEffect,
+}));
+jest.mock('react-native', () => ({
+  View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  BackHandler: { addEventListener: () => ({ remove: () => {} }) },
+}));
 jest.mock('../accounts-context', () => ({ useAccounts: () => ({}) }));
 jest.mock('../providers/registry', () => ({ providerRegistry: { get: () => undefined } }));
 jest.mock('../services/exam-binding', () => ({
@@ -76,37 +89,22 @@ jest.mock('react-native-paper', () => ({
       onChange={(event) => onChangeText(event.target.value)}
     />
   ),
-  Menu: Object.assign(
-    ({
-      visible,
-      anchor,
-      children,
+  useTheme: () => ({ colors: {} }),
+  Menu: {
+    Item: ({
+      title,
+      onPress,
+      disabled,
     }: {
-      visible: boolean;
-      anchor: ReactNode;
-      children: ReactNode;
+      title: string;
+      onPress: () => void;
+      disabled?: boolean;
     }) => (
-      <>
-        {anchor}
-        {visible ? <div role="menu">{children}</div> : null}
-      </>
+      <button role="menuitem" disabled={disabled} onClick={onPress}>
+        {title}
+      </button>
     ),
-    {
-      Item: ({
-        title,
-        onPress,
-        disabled,
-      }: {
-        title: string;
-        onPress: () => void;
-        disabled?: boolean;
-      }) => (
-        <button role="menuitem" disabled={disabled} onClick={onPress}>
-          {title}
-        </button>
-      ),
-    },
-  ),
+  },
 }));
 const candidate = {
   examId: 'E1',
@@ -121,18 +119,6 @@ let container: HTMLDivElement;
 let root: Root;
 let client: QueryClient;
 const examsKey = ['account', 'fictional', 'r1', 'exams'];
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((r) => {
-    resolve = r;
-  });
-  return { promise, resolve };
-}
-async function settle() {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-}
 async function render() {
   await act(async () =>
     root.render(
@@ -191,10 +177,25 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
 });
-afterEach(async () => {
-  await act(async () => root.unmount());
-  client.clear();
-  container.remove();
+afterEach(() => cleanupQueryPage(root, client, container));
+
+it('长项目列表按批展开，选中后收起并保留选择', async () => {
+  mockProjects.mockResolvedValue(
+    Array.from({ length: 65 }, (_, i) => ({ id: `E${i}`, name: `项目${i}` })),
+  );
+  await render();
+  const toggle = () =>
+    act(async () =>
+      container.querySelector<HTMLButtonElement>('[aria-label="选择考试项目"]')!.click(),
+    );
+  await toggle();
+  expect(container.querySelectorAll('[role="menuitem"]')).toHaveLength(30);
+  await click('加载更多选项');
+  await click('项目45');
+  expect(container.querySelectorAll('[role="menuitem"]')).toHaveLength(0);
+  expect(container.textContent).toContain('项目45');
+  await toggle();
+  expect(container.querySelectorAll('[role="menuitem"]')).toHaveLength(30);
 });
 
 it('先核对再确认；连续点击只绑定一次，刷新列表后返回', async () => {
@@ -215,6 +216,72 @@ it('先核对再确认；连续点击只绑定一次，刷新列表后返回', a
   await settle();
   expect(list).toHaveBeenCalledTimes(2);
   expect(mockBack).toHaveBeenCalledTimes(1);
+});
+
+it('绑定后取消旧翻页，只刷新缓存的第一页，继续翻页使用新第一页的偏移', async () => {
+  const cachedPages = {
+    pages: Array.from({ length: 12 }, (_, index) => [{ id: `old-${index}`, name: '旧考试' }]),
+    pageParams: Array.from({ length: 12 }, (_, index) => index),
+  };
+  client.setQueryData(examsKey, cachedPages);
+  const unrelatedKeys = [
+    ['account', 'another', 'r1', 'exams'],
+    ['account', 'fictional', 'another-revision', 'exams'],
+  ];
+  for (const key of unrelatedKeys) client.setQueryData(key, cachedPages);
+  const pending = deferred<ExamSummary[]>();
+  let staleSignal: AbortSignal | undefined;
+  const list = jest
+    .fn(async ({ pageParam }: { pageParam: number; signal: AbortSignal }) =>
+      pageParam === 0
+        ? [
+            { id: 'E1', name: '新绑定考试' },
+            { id: 'new-second', name: '旧列表未加载的考试' },
+          ]
+        : [{ id: `new-${pageParam}`, name: '新列表下一页' }],
+    )
+    .mockImplementationOnce(({ signal }) => {
+      staleSignal = signal;
+      return pending.promise;
+    });
+  const homepage = new InfiniteQueryObserver(client, {
+    queryKey: examsKey,
+    queryFn: list,
+    initialPageParam: 0,
+    getNextPageParam: nextExamPageOffset,
+    staleTime: Infinity,
+  });
+  const unsubscribe = homepage.subscribe(() => undefined);
+  try {
+    const stalePage = homepage.fetchNextPage();
+    await ready();
+    await click('确认绑定');
+
+    expect(staleSignal?.aborted).toBe(true);
+    expect(list.mock.calls.map(([options]) => options.pageParam)).toEqual([12, 0]);
+    expect(client.getQueryData(examsKey)).toMatchObject({
+      pages: [[{ id: 'E1' }, { id: 'new-second' }]],
+      pageParams: [0],
+    });
+    for (const key of unrelatedKeys) {
+      expect(client.getQueryData(key)).toEqual(cachedPages);
+      expect(client.getQueryState(key)?.isInvalidated).toBe(false);
+    }
+    expect(mockBind).toHaveBeenCalledTimes(1);
+    expect(mockBack).toHaveBeenCalledTimes(1);
+
+    pending.resolve([{ id: 'late', name: '迟到的旧页' }]);
+    await stalePage;
+    await homepage.fetchNextPage();
+    expect(list.mock.calls.map(([options]) => options.pageParam)).toEqual([12, 0, 2]);
+    expect(client.getQueryData(examsKey)).toMatchObject({
+      pages: [[{ id: 'E1' }, { id: 'new-second' }], [{ id: 'new-2' }]],
+      pageParams: [0, 2],
+    });
+  } finally {
+    unsubscribe();
+    pending.resolve([]);
+  }
 });
 
 it('空考号禁用核对；修改考号或项目后旧确认失效', async () => {

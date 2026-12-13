@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ProviderError, type ReportSection, type QuestionScore } from '../domain/models';
 import { parseValidated } from './codec';
+import { isLoginRequiredError } from '../services/errors';
 import { throwIfAborted } from '../services/http';
 
 export type ReportRequest = (
@@ -29,14 +30,9 @@ const parse = <T>(schema: z.ZodType<T>, raw: unknown): T =>
   parseValidated(schema, raw, '智学网报告格式已变化，请重试');
 export const parseReportPlan = (raw: unknown) => parse(planSchema, raw);
 
-export async function resolveReportPlan(
-  modern: ReportRequest,
-  legacy: ReportRequest,
-  examId: string,
-): Promise<ZhixueReportPlan> {
-  let modules: string[];
+export async function examReportModules(modern: ReportRequest, examId: string) {
   try {
-    modules = parse(
+    return parse(
       modulesSchema,
       await modern('common/getModules', {
         examId,
@@ -46,8 +42,17 @@ export async function resolveReportPlan(
     ).map((m) => m.code);
   } catch (error) {
     if (!(error instanceof ProviderError) || error.code !== 'UNSUPPORTED') throw error;
-    modules = [];
+    return [];
   }
+}
+
+export async function resolveReportPlan(
+  modern: ReportRequest,
+  legacy: ReportRequest,
+  examId: string,
+  preparedModules?: string[],
+): Promise<ZhixueReportPlan> {
+  let modules = preparedModules ?? (await examReportModules(modern, examId));
   if (modules.some((code) => code.endsWith('_v2025'))) {
     const permissions = parse(
       permissionSchema,
@@ -69,23 +74,45 @@ export async function resolveReportPlan(
   return { version: 'legacy', modules };
 }
 
+/** 模块拒绝访问时不能被并发网络错误遮盖，否则成绩页会继续展示旧缓存。 */
+export async function readReportConfig<T, U>(
+  primary: Promise<T>,
+  modules: Promise<U>,
+  signal?: AbortSignal,
+): Promise<[T, U]> {
+  const [first, second] = await Promise.allSettled([primary, modules]);
+  throwIfAborted(signal);
+  for (const result of [first, second]) {
+    if (result.status !== 'rejected') continue;
+    const error: unknown = result.reason;
+    if (
+      isLoginRequiredError(error) ||
+      (error instanceof ProviderError && error.code === 'RESTRICTED')
+    )
+      throw error;
+  }
+  if (first.status === 'rejected') throw first.reason;
+  if (second.status === 'rejected') throw second.reason;
+  return [first.value, second.value];
+}
+
 export async function paperReportPlan(
   request: ReportRequest,
   plan: Extract<ZhixueReportPlan, { version: 'v25' }>,
   examId: string,
+  signal?: AbortSignal,
 ) {
-  const permissions = parse(
-    permissionSchema,
-    await request('common/queryModuleIndicatorPermission', { examId }),
-  );
-  const modules = parse(
-    modulesSchema,
-    await request('common/getModules', {
+  const [permissionData, moduleData] = await readReportConfig(
+    request('common/queryModuleIndicatorPermission', { examId }),
+    request('common/getModules', {
       examId,
       tag: 'ZXB_REPORT_PAPER_V25',
       reportTag: 'ZXB_NEW_REPORT',
     }),
-  ).map((m) => m.code);
+    signal,
+  );
+  const permissions = parse(permissionSchema, permissionData);
+  const modules = parse(modulesSchema, moduleData).map((m) => m.code);
   return { ...plan, modules, permissions };
 }
 export const v25Controls = z.object({
@@ -232,19 +259,21 @@ export async function v25Sections(
   },
   signal?: AbortSignal,
 ): Promise<ReportSection[]> {
-  const result: ReportSection[] = [];
-  const load = async (fn: () => Promise<ReportSection>) => {
+  throwIfAborted(signal);
+  const unavailableId = 'zhixue-v25-unavailable';
+  const work: Promise<ReportSection | undefined>[] = [];
+  const load = async (fn: () => Promise<ReportSection>): Promise<ReportSection | undefined> => {
     try {
-      result.push(await fn());
+      return await fn();
     } catch (error) {
       throwIfAborted(signal);
       if (!(error instanceof ProviderError) || error.code === 'SESSION_EXPIRED') throw error;
-      if (!['RESTRICTED', 'NOT_FOUND'].includes(error.code))
-        result.push({
-          id: 'zhixue-v25-unavailable-' + result.length,
-          title: '附加报告',
-          notes: ['附加报告暂时加载失败，可下拉刷新重试。'],
-        });
+      if (['RESTRICTED', 'NOT_FOUND'].includes(error.code)) return undefined;
+      return {
+        id: unavailableId,
+        title: '附加报告',
+        notes: ['附加报告暂时加载失败，可下拉刷新重试。'],
+      };
     }
   };
   if (
@@ -253,19 +282,21 @@ export async function v25Sections(
     plan.permissions.showLevelFlag &&
     plan.modules.includes(context.paperId ? 'paperLevelTrend_v2025' : 'examLevelTrend_v2025')
   )
-    await load(async () =>
-      v25Trend(
-        await request('exam/getLevelTrend', {
-          examId: context.examId,
-          paperId: context.paperId ?? '',
-          subjectCode: context.subjectCode ?? '00',
-          startSchoolYear: context.start,
-          endSchoolYear: context.end,
-          pageIndex: 1,
-          pageSize: 5,
-        }),
-        context.paperId ?? context.examId,
-        context.grade,
+    work.push(
+      load(async () =>
+        v25Trend(
+          await request('exam/getLevelTrend', {
+            examId: context.examId,
+            paperId: context.paperId ?? '',
+            subjectCode: context.subjectCode ?? '00',
+            startSchoolYear: context.start,
+            endSchoolYear: context.end,
+            pageIndex: 1,
+            pageSize: 5,
+          }),
+          context.paperId ?? context.examId,
+          context.grade,
+        ),
       ),
     );
   const hasTrend = plan.modules.includes(
@@ -281,11 +312,13 @@ export async function v25Sections(
     pageSize: 5,
   };
   if (hasTrend && context.standard)
-    await load(async () =>
-      v25MetricTrend(
-        await request('exam/getStandardTrend', metricParams),
-        'standard',
-        plan.permissions,
+    work.push(
+      load(async () =>
+        v25MetricTrend(
+          await request('exam/getStandardTrend', metricParams),
+          'standard',
+          plan.permissions,
+        ),
       ),
     );
   if (
@@ -295,11 +328,13 @@ export async function v25Sections(
       plan.permissions.classScoreRate ||
       plan.permissions.gradeScoreRate)
   )
-    await load(async () =>
-      v25MetricTrend(
-        await request('exam/getScoreRateTrend', metricParams),
-        'rate',
-        plan.permissions,
+    work.push(
+      load(async () =>
+        v25MetricTrend(
+          await request('exam/getScoreRateTrend', metricParams),
+          'rate',
+          plan.permissions,
+        ),
       ),
     );
   if (
@@ -307,11 +342,25 @@ export async function v25Sections(
     context.subjectCount > 2 &&
     plan.modules.includes('examSubjectBalance_v2025')
   )
-    await load(async () =>
-      balanceSection(await request('exam/getSubjectBalance', { examId: context.examId })),
+    work.push(
+      load(async () =>
+        balanceSection(await request('exam/getSubjectBalance', { examId: context.examId })),
+      ),
     );
+  const outcomes = await Promise.allSettled(work);
   throwIfAborted(signal);
-  return result;
+  const sections: ReportSection[] = [];
+  for (const outcome of outcomes) {
+    if (outcome.status === 'rejected') throw outcome.reason;
+    const section = outcome.value;
+    if (section)
+      sections.push(
+        section.id === unavailableId
+          ? { ...section, id: `${unavailableId}-${sections.length}` }
+          : section,
+      );
+  }
+  return sections;
 }
 const answerSchema = z.object({
   answerInfoDTOList: z
@@ -321,7 +370,8 @@ const answerSchema = z.object({
         dispTitle: z.string(),
         score: z.number().finite().nonnegative().nullish(),
         standardScore: z.number().finite().nonnegative().nullish(),
-        sectionName: z.string().optional(),
+        sectionName: z.string().trim().min(1).max(50).optional().catch(undefined),
+        difficult: z.enum(['易', '中', '难']).optional().catch(undefined),
         gradeAvgScore: z.number().finite().nonnegative().nullish(),
       }),
     )
@@ -349,44 +399,53 @@ export function v25ObjectAnswers(raw: unknown): Map<string, string> {
   }
   return map;
 }
-export function v25Questions(
+export function v25QuestionReport(
   raw: unknown,
   sheetQuestions: QuestionScore[] = [],
   correctAnswers = new Map<string, string>(),
-): QuestionScore[] {
-  const data = parse(answerSchema, raw);
-  return data.answerInfoDTOList.map((q) => {
-    const id = String(q.topicNumber),
-      sheet = sheetQuestions.find((s) => s.id === id);
+): { questions: QuestionScore[]; averageScore?: number } {
+  const rows = parse(answerSchema, raw).answerInfoDTOList;
+  const sheetById = new Map<string, QuestionScore>();
+  for (const sheet of sheetQuestions) {
+    const id = sheet.id;
+    if (!sheetById.has(id)) sheetById.set(id, sheet);
+  }
+  const averagedIds = new Set<string>();
+  let averageSum = 0;
+  const questions = rows.map((q) => {
+    const id = String(q.topicNumber);
+    const sheet = sheetById.get(id);
+    const answer = correctAnswers.get(id);
+    const average = q.gradeAvgScore;
+    if (average != null) {
+      averagedIds.add(id);
+      averageSum += average;
+    }
     return {
       ...sheet,
       id,
       label: q.dispTitle || id,
       score: q.score ?? undefined,
       maxScore: q.standardScore ?? undefined,
-      ...(correctAnswers.has(id) ? { answer: correctAnswers.get(id) } : {}),
-      ...(q.gradeAvgScore != null
+      ...(sheet?.stepScores && sheet.score !== q.score ? { stepScores: undefined } : {}),
+      ...(q.sectionName ? { questionType: q.sectionName } : {}),
+      ...(q.difficult ? { difficultyLabel: q.difficult } : {}),
+      ...(answer !== undefined ? { answer } : {}),
+      ...(average != null
         ? {
             providerContext: {
               ...sheet?.providerContext,
-              schoolAverage: String(Math.round((q.gradeAvgScore + Number.EPSILON) * 100) / 100),
+              schoolAverage: String(Math.round((average + Number.EPSILON) * 100) / 100),
             },
           }
         : {}),
     };
   });
-}
-export function v25AverageScore(raw: unknown): number | undefined {
-  const rows = parse(answerSchema, raw).answerInfoDTOList;
-  if (
-    !rows.length ||
-    rows.some((q) => q.gradeAvgScore == null) ||
-    new Set(rows.map((q) => String(q.topicNumber))).size !== rows.length
-  )
-    return undefined;
-  return (
-    Math.round((rows.reduce((sum, q) => sum + q.gradeAvgScore!, 0) + Number.EPSILON) * 100) / 100
-  );
+  const averageScore =
+    rows.length > 0 && averagedIds.size === rows.length
+      ? Math.round((averageSum + Number.EPSILON) * 100) / 100
+      : undefined;
+  return { questions, averageScore };
 }
 export function normalizeV25Sheet(raw: unknown): unknown {
   const sheet = parse(
@@ -439,9 +498,9 @@ export function normalizeV25Sheet(raw: unknown): unknown {
   });
   return {
     ...sheet,
-    sheetDatas: JSON.stringify({
+    sheetDatas: {
       ...data,
       userAnswerRecordDTO: { ...data.userAnswerRecordDTO, answerRecordDetails: records },
-    }),
+    },
   };
 }

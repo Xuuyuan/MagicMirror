@@ -1,10 +1,14 @@
 # Provider 规范
 
-Provider 元数据可通过 `remark` 提供平台别名或说明，仅在平台选择控件显示为“名称（备注）”；主界面、账号切换和账号列表继续使用 `metadata.name`。
+在 `src/providers/catalog.ts` 登记平台 ID、名称及可选的 `remark`，并在 `src/providers/registry.ts` 注册对应的同步加载函数。迁移账号和展示平台名称只需读取 `providerRegistry.catalog`，使用平台能力时再通过 `providerRegistry.get(id)` 加载实现。仅平台选择控件显示“名称（备注）”，主界面、账号切换和账号列表只显示名称。
 
 需要交互认证的平台可提供 `webLogin`（官方入口、允许的来源、最小会话桥接脚本与官方验证方法）。账号使用 `authMode=webview`，不收集密码；会话验证后展示当前学生，用户确认后才保存到安全存储。取消、迟到消息、不同家长或学生、revision/旧 Token 变化均不能覆盖原账号。该模式失效后由用户重新网页登录，不隐式降级为密码登录或手工 Token 登录。
 
 可选 `getAcademicYears` 返回官方学年列表（默认学年排首位），`getExamList` 的 `page.academicYear` 指定学年。所选学年按本地账号保存，考试列表查询键包含学年，切换时取消旧列表请求。详情标识必须携带足以在重启后恢复查询的上下文，不能依赖进程内列表缓存。智学网实现与验收边界见 [zhixue-provider.md](zhixue-provider.md)。
+
+`getExamList` 返回的 `ExamPage` 仍是考试数组。官方明确表示已到末页时，Provider 可在数组上设置 `hasNextPage: false`，首页随即停止翻页。没有可靠标记的平台沿用空页和重复考试判断。
+
+如果补取列表徽标需要额外请求，Provider 可实现 `getExamExtras`。首页传入 `deferExtras: true` 时先返回基础列表，再按需补取已开放考试的 `isUnion`。标记缺失时不猜测，认证失效和取消仍走统一处理。其他调用方省略该选项时保留原有行为。
 
 每个 Provider 实现 `ScoreProvider`：`authenticate`、`getProfile`、`getExamList`、`getExamResult`、`logout`、`metadata` 和 `capabilities`。返回统一的 `StudentProfile`、`ExamSummary`、`ExamResult` 和 `AuthSession`。外部响应必须先使用 Zod 或等价校验；缺失字段保持可选，不伪造。错误使用 `ProviderError`。好分数的 `getExamList` 支持可选的 `offset` 分页参数；列表不提供可靠科目数时必须保持 `subjectCount` 未定义。未完成官方 UI 对照的排名、发布状态和统计字段不得在 capability 或界面中宣称为稳定能力。
 
@@ -22,7 +26,7 @@ Provider 可选提供 `getProfiles` / `selectProfile`，支持同一账号下切
 
 列表中的答题卡/试卷扫描图按显示尺寸解码（`AdaptiveSheetImage` 使用 `resizeMethod="resize"`），查看器保持原分辨率：A4 扫描件解码约 14.8MB/张，按原分辨率渲染多页会超出 Android 堆上限并导致图片不显示（RN 也把 `none` 标为不安全）。
 
-答题卡图片若需要会话请求头，Provider 在 `AnswerSheet.headers` 中返回所需请求头即可；界面层负责按请求头下载到缓存后再渲染，因为 React Native Android 的 `Image` 组件不会发送自定义请求头。
+答题卡图片需要会话请求头时，Provider 通过 `AnswerSheet.headers` 提供所需请求头与 `Referer`。下载器只将请求头发送给与 `Referer` 同源的 HTTPS 图片，跨源跳转时清除请求头。需要避免系统 Cookie 的签名图片使用 `AnswerSheet.downloadWithoutCredentials`，预览和保存均以匿名下载的本地文件为准。
 
 逐题本人作答图优先使用可选 `getQuestionAnswerSheets(session, examId, subjectId, questionId, cachedResult?, options?)`，返回按阅读顺序排列的 `AnswerSheet[]`；`cachedResult` 仅用于已有考试与科目上下文校验，请求取消信号通过 `options.signal` 传递。不提供多区域方法的平台继续使用 `getQuestionAnswerSheet(session, examId, subjectId, questionId, options?)` 单图方法。调用方不应在多区域请求失败后擅自回退并展示不完整单图。
 

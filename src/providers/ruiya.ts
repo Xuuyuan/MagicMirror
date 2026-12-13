@@ -1,5 +1,6 @@
-import { getRandomBytes } from 'expo-crypto';
+import { CryptoDigestAlgorithm, digestStringAsync, getRandomBytes } from 'expo-crypto';
 import { z } from 'zod';
+import { providerLabels } from './catalog';
 import {
   ProviderError,
   type AnswerSheet,
@@ -13,7 +14,8 @@ import {
 } from '../domain/models';
 import { requestWithTimeout, throwIfAborted, type FetchTransport } from '../services/http';
 import { clearPlatformCookies } from '../services/platform-cookies';
-import { embeddedImageData } from '../domain/image-uri';
+import { createSharedRead } from '../services/shared-read';
+import { embeddedImageData, httpImageUrl, scopedImageHeaders } from '../domain/image-uri';
 import type { ProviderRequestOptions, ScoreProvider } from './types';
 import { bytesToBase64, rsaEncryptPkcs1, utf8ToBytes } from './codec';
 import {
@@ -37,6 +39,8 @@ export interface RuiyaProviderOptions {
   platformLabel?: string;
   system?: string;
   allowedHosts?: string[];
+  /** 列表链接是报告入口时优先使用同一考试块的唯一标题。 */
+  preferBlockTitle?: boolean;
   extendedReports?: boolean;
   abilityScoreAction?: 'getAbilityScore' | 'getByAbilityScore';
   /**
@@ -208,20 +212,61 @@ function reportSign(html: string): string {
   if (!match?.[1]) throw new ProviderError('UNKNOWN', '平台报告缺少访问签名');
   return match[1];
 }
-function reportLinks(html: string): ExamSummary[] {
-  const results: ExamSummary[] = [];
+
+// day_* 之后还可能有其它链接。只在完整闭合的同一块内匹配报告和标题。
+function openReportTitle(content: string) {
+  let depth = 1;
+  for (const tag of content.matchAll(/<\/?div\b[^>]*>/gi)) {
+    depth += tag[0][1] === '/' ? -1 : 1;
+    if (depth) continue;
+    const block = content.slice(0, tag.index);
+    const ids = new Set(
+      Array.from(
+        block.matchAll(/<a\b[^>]*\shref=["']\/report\/singleGroup\/([^"']+)["']/gi),
+        (link) => link[1],
+      ),
+    );
+    if (ids.size !== 1) return;
+    const [id] = ids;
+    if (!/^[A-Za-z0-9]+$/.test(id)) return;
+    const titles = new Set<string>();
+    for (const item of block.matchAll(/<div\b[^>]*>((?:(?!<\/?div\b)[\s\S])*)<\/div>/gi)) {
+      if (/<a\b/i.test(item[1])) continue;
+      const title = /^(.+?)\s*测评报告(?:\s*年级\s*[:：]\s*[^\s]+)?$/.exec(htmlText(item[1]))?.[1];
+      if (title && !needsReportName(title, id)) titles.add(title);
+    }
+    if (titles.size === 1) return { id, name: [...titles][0] };
+    return;
+  }
+}
+
+function reportLinks(html: string, preferBlockTitle = false): ExamSummary[] {
+  const results = new Map<string, ExamSummary>();
   const pattern = /<a[^>]+href=["'](\/report\/singleGroup\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(html))) {
     const id = match[1].split('/').pop();
-    if (id && !results.some((item) => item.id === id))
-      results.push({ id, name: htmlText(match[2]), hasResult: true });
+    if (!id) continue;
+    const name = htmlText(match[2]);
+    const previous = results.get(id);
+    const item = previous ?? { id, name, hasResult: true };
+    if (needsReportName(item.name, id) && !needsReportName(name, id)) item.name = name;
+    if (groupReportLabel.test(name)) item.subtitle = name;
+    results.set(id, item);
   }
-  const unopenedPattern =
-    /<div[^>]+id=["'](day_[^"']+)["'][^>]*>([\s\S]*?)(?=<div[^>]+id=["']day_|$)/gi;
-  while ((match = unopenedPattern.exec(html))) {
+  const blockTitles = new Map<string, string | undefined>();
+  const dayPattern = /<div[^>]+id=["'](day_[^"']+)["'][^>]*>([\s\S]*?)(?=<div[^>]+id=["']day_|$)/gi;
+  while ((match = dayPattern.exec(html))) {
     // 同一报告块已有可访问链接时，以开放状态为准，忽略其他入口的提示。
-    if (/href=["']\/report\/singleGroup\//i.test(match[2])) continue;
+    if (/href=["']\/report\/singleGroup\//i.test(match[2])) {
+      const title = openReportTitle(match[2]);
+      if (title) {
+        const { id, name } = title;
+        if (!blockTitles.has(id)) blockTitles.set(id, name);
+        else if (blockTitles.get(id) !== name) blockTitles.set(id, undefined);
+      }
+      continue;
+    }
     if (
       !/<a\b[^>]*href=["']javascript:[^>]*>(?:(?!<\/a>)[\s\S])*未开放(?:(?!<\/a>)[\s\S])*<\/a>/i.test(
         match[2],
@@ -240,11 +285,32 @@ function reportLinks(html: string): ExamSummary[] {
       .replace(/\s*测评报告\s*$/, '')
       .trim();
     const id = `unopened-${encodeURIComponent(match[1])}`;
-    if (!results.some((item) => item.id === id))
-      results.push({ id, name, availability: 'unavailable' });
+    if (!results.has(id)) results.set(id, { id, name, availability: 'unavailable' });
   }
-  return results;
+  for (const [id, name] of blockTitles) {
+    const exam = results.get(id);
+    if (!name || !exam?.hasResult || name === exam.name) continue;
+    if (needsReportName(exam.name, id)) exam.name = name;
+    else if (preferBlockTitle) {
+      exam.subtitle ??= exam.name;
+      exam.name = name;
+    }
+  }
+  return [...results.values()];
 }
+
+const groupReportLabel =
+  /^(?:(?:初|高)[一二三123](?:年级)?\s*(?:(?:物理|历史|文科|理科)组?)?|(?:物理|历史)组|(?:文科|理科)组?)\s*报告$/;
+
+function needsReportName(name: string, id: string): boolean {
+  return (
+    !name ||
+    name === id ||
+    groupReportLabel.test(name) ||
+    /^(?:报告|考试报告|测评报告|成绩报告|报告详情|(?:点击)?查看(?:报告|成绩|详情))$/.test(name)
+  );
+}
+
 function reportTitle(html: string): string | undefined {
   const title =
     /《([^》]+)》/.exec(html)?.[1] ?? /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1];
@@ -254,24 +320,48 @@ function reportTitle(html: string): string | undefined {
         .trim()
     : undefined;
 }
-function answerSheetLinks(
+function reportSheet(
+  rawUrl: string,
+  host: string,
+  sheet: Omit<AnswerSheet, 'url'>,
+): AnswerSheet | undefined {
+  const { headers, ...metadata } = sheet;
+  if (embeddedImageData(rawUrl)) return { ...metadata, url: rawUrl };
+  const url = httpImageUrl(rawUrl, host)?.toString();
+  if (!url) return undefined;
+  const requestHeaders = scopedImageHeaders(url, headers);
+  return {
+    ...metadata,
+    url,
+    ...(requestHeaders ? { headers: requestHeaders } : { downloadWithoutCredentials: true }),
+  };
+}
+
+function reportAnswerSheets(
+  papers: z.infer<typeof papersResponseSchema> | undefined,
   html: string,
   host: string,
-  subject: string,
-  subjectId: string,
-  headers?: Record<string, string>,
+  sheet: Omit<AnswerSheet, 'url' | 'watermarked'>,
+  originalSheetsOnly: boolean,
 ): AnswerSheet[] {
+  const sheets = (papers?.papers ?? []).flatMap((paper) => {
+    const watermark = paper.watermak_pic_url ?? paper.watermark_url;
+    const rawUrl = originalSheetsOnly ? paper.pic_url : (watermark ?? paper.pic_url);
+    if (!rawUrl) return [];
+    if (originalSheetsOnly && (rawUrl === paper.watermak_pic_url || rawUrl === paper.watermark_url))
+      return [];
+    const image = reportSheet(rawUrl, host, { ...sheet, watermarked: rawUrl === watermark });
+    return image ? [image] : [];
+  });
+  if (sheets.length || originalSheetsOnly) return sheets;
   const urls = Array.from(
     html.matchAll(/href=["']([^"']*\/api\/single\/StudentNoImageSheet\/[^"']+\.png)["']/gi),
     (match) => match[1],
   );
-  return Array.from(new Set(urls)).map((url) => ({
-    subject,
-    subjectId,
-    url: new URL(url, host).toString(),
-    watermarked: false,
-    headers,
-  }));
+  return [...new Set(urls)].flatMap((url) => {
+    const image = reportSheet(url, host, { ...sheet, watermarked: false });
+    return image ? [image] : [];
+  });
 }
 function subjectIdCandidates(html: string, subjectId: string, subject: string): string[] {
   const escaped = subject.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -314,11 +404,11 @@ function tableRows(html: string, id: string): string[][] {
   );
 }
 function score(value: string): { value?: number; scaled?: number } {
-  const values = value
-    .split('\\')
-    .map((item) => Number(item.trim()))
-    .filter((item) => Number.isFinite(item));
-  return { value: values[0], scaled: values[1] };
+  const [original, scaled] = value.split('\\', 2).map((item) => {
+    const parsed = reportNumber(item.trim());
+    return parsed !== undefined && parsed >= 0 ? parsed : undefined;
+  });
+  return { value: original, scaled };
 }
 function parseResult(html: string, examId: string): ExamResult {
   const title = reportTitle(html);
@@ -336,8 +426,11 @@ function parseResult(html: string, examId: string): ExamResult {
         score: values.scaled ?? values.value,
         grade: row[7] || undefined,
         providerContext:
-          values.value !== undefined && values.scaled !== undefined
-            ? { originalScore: String(values.value), scaledScore: String(values.scaled) }
+          values.scaled !== undefined
+            ? {
+                ...(values.value !== undefined ? { originalScore: String(values.value) } : {}),
+                scaledScore: String(values.scaled),
+              }
             : undefined,
       };
     });
@@ -407,27 +500,33 @@ function parseResults(data: z.infer<typeof resultsResponseSchema>, examId: strin
         providerContext: Object.keys(context).length ? context : undefined,
       };
     });
-  const ranking =
-    parseRanking(total.tNum, total.tCount) ??
-    parseRanking(total.sNum, total.sCount) ??
-    parseRanking(total.cNum, total.cCount);
+  const groupRank = parseRanking(total.tNum, total.tCount);
+  const gradeRank = parseRanking(total.sNum, total.sCount);
+  const classRank = parseRanking(total.cNum, total.cCount);
+  const ranking: ExamResult['ranking'] = groupRank
+    ? { ...groupRank, scope: 'group' }
+    : gradeRank
+      ? { ...gradeRank, scope: 'grade' }
+      : classRank
+        ? { ...classRank, scope: 'class' }
+        : undefined;
   const statistics = [
     {
       scope: '班级',
       averageScore: numberValue(total.cAvgScore),
-      participantCount: parseRanking(total.cNum, total.cCount)?.total,
+      participantCount: classRank?.total,
       rank: rankingPosition(total.cNum),
     },
     {
       scope: '年级',
       averageScore: numberValue(total.sAvgScore),
-      participantCount: parseRanking(total.sNum, total.sCount)?.total,
+      participantCount: gradeRank?.total,
       rank: rankingPosition(total.sNum),
     },
     {
       scope: '总排名',
       averageScore: numberValue(total.tAvgScore),
-      participantCount: parseRanking(total.tNum, total.tCount)?.total,
+      participantCount: groupRank?.total,
       rank: rankingPosition(total.tNum),
     },
   ].filter(
@@ -447,7 +546,7 @@ function parseResults(data: z.infer<typeof resultsResponseSchema>, examId: strin
         : undefined,
     maxTotalScore: undefined,
     statistics: statistics.length ? statistics : undefined,
-    ranking: ranking ? { ...ranking, scope: 'group' } : undefined,
+    ranking,
   };
 }
 function parseRanking(
@@ -615,11 +714,15 @@ function visibleResult(result: ExamResult, scoreShow: unknown, scoreRank: unknow
     subjects: result.subjects.map((row) => ({
       ...row,
       score: gradesOnly ? undefined : row.score,
-      providerContext: row.providerContext
-        ? Object.fromEntries(
-            Object.entries(row.providerContext).filter(([key]) => !hiddenKeys.has(key)),
-          )
-        : undefined,
+      providerContext:
+        row.providerContext || gradesOnly
+          ? {
+              ...Object.fromEntries(
+                Object.entries(row.providerContext ?? {}).filter(([key]) => !hiddenKeys.has(key)),
+              ),
+              ...(gradesOnly ? { scoreShow: '2' } : {}),
+            }
+          : undefined,
     })),
   };
 }
@@ -681,26 +784,134 @@ function sheetFetchHeaders(
     : undefined;
 }
 
+async function paperMaximumScope(
+  session: AuthSession,
+  apiHost: string,
+  examId: string,
+  sign: string,
+  reportId?: string,
+): Promise<string | undefined> {
+  try {
+    return await digestStringAsync(
+      CryptoDigestAlgorithm.SHA256,
+      JSON.stringify([
+        session.accountId,
+        session.accessToken,
+        session.providerContext?.cookie,
+        apiHost,
+        examId,
+        sign,
+        reportId,
+      ]),
+    );
+  } catch {
+    // 摘要不可用时仍可按官方试卷接口读取满分。
+    return undefined;
+  }
+}
+
 export function createRuiyaProvider(
   transport: FetchTransport = (...args) => fetch(...args),
   options: RuiyaProviderOptions = {},
 ): ScoreProvider {
   const host = options.host ?? defaultHost;
   const providerId = options.providerId ?? defaultProviderId;
-  const platformLabel = options.platformLabel ?? '睿芽';
+  const platformLabel = options.platformLabel ?? providerLabels.ruiya.name;
   const system = options.system ?? '1';
   /** 平台 Cookie 容器模式下 Cookie 由容器携带，请求不再手工附加 Cookie 头。 */
   const platformCookieJar = options.platformCookieJar ?? false;
   const extendedReports = options.extendedReports ?? false;
+  const preferBlockTitle = options.preferBlockTitle ?? false;
   const abilityScoreAction = options.abilityScoreAction ?? 'getAbilityScore';
   const credentials: RequestCredentials = platformCookieJar ? 'include' : 'omit';
   const allowedHosts = new Set([new URL(host).hostname, ...(options.allowedHosts ?? [])]);
-  const allowedHost = (target: URL): boolean =>
-    ['http:', 'https:'].includes(target.protocol) &&
-    Array.from(allowedHosts).some(
+  const allowedHost = (target: URL): boolean => {
+    if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password)
+      return false;
+    if (
+      providerId === defaultProviderId &&
+      host === defaultHost &&
+      target.hostname === 'ruiya.xueqingroom.cn'
+    )
+      return !target.port;
+    return Array.from(allowedHosts).some(
       (allowed) => target.hostname === allowed || target.hostname.endsWith(`.${allowed}`),
     );
+  };
   const revoked = new WeakSet<AuthSession>();
+  const reportLists = createSharedRead<string>();
+  type Title = { name: string; expiresAt: number };
+  const titleCaches = new Map<string, Map<string, Title>>();
+
+  function listScope(session: AuthSession) {
+    return JSON.stringify([
+      session.providerId,
+      session.accountId,
+      session.accessToken,
+      session.providerContext?.host ?? host,
+      session.providerContext?.cookie,
+    ]);
+  }
+
+  function readReportList(session: AuthSession, signal?: AbortSignal) {
+    if (revoked.has(session))
+      throw new ProviderError('SESSION_EXPIRED', `${platformLabel}登录已失效，请重新登录`);
+    return reportLists.run(listScope(session), signal, async (sharedSignal) =>
+      (await request(session, '/report/test/', { signal: sharedSignal })).text(),
+    );
+  }
+
+  async function fillReportTitles(
+    session: AuthSession,
+    links: ExamSummary[],
+    signal?: AbortSignal,
+  ) {
+    const scope = listScope(session);
+    const titles = titleCaches.get(scope) ?? new Map<string, Title>();
+    titleCaches.delete(scope);
+    if (titleCaches.size >= 8) titleCaches.delete(titleCaches.keys().next().value!);
+    titleCaches.set(scope, titles);
+    // 每次仍读取官方列表来确认开放状态。只短存缺失标题的补查结果，不缓存报告正文。
+    const pending = links.filter((item) => {
+      if (!item.hasResult || !needsReportName(item.name, item.id)) return false;
+      const cached = titles.get(item.id);
+      if (!cached || cached.expiresAt <= Date.now()) return true;
+      item.name = cached.name;
+      return false;
+    });
+    let next = 0;
+    let expired: ProviderError | undefined;
+    async function worker() {
+      while (!expired && !signal?.aborted && next < pending.length) {
+        const item = pending[next++];
+        try {
+          const response = await request(
+            session,
+            `/report/singleGroup/${encodeURIComponent(item.id)}`,
+            { signal },
+          );
+          const name = reportTitle(await response.text());
+          if (signal?.aborted || !name || needsReportName(name, item.id)) continue;
+          item.name = name;
+          titles.delete(item.id);
+          if (titles.size >= 128) titles.delete(titles.keys().next().value!);
+          titles.set(item.id, { name, expiresAt: Date.now() + 60_000 });
+        } catch (error) {
+          // 标题不可用时保留原文；会话失效时停止派发并等已发出的请求退出。
+          if (error instanceof ProviderError && error.code === 'SESSION_EXPIRED') expired = error;
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(4, pending.length) }, worker));
+    throwIfAborted(signal);
+    if (expired) {
+      titles.clear();
+      throw expired;
+    }
+  }
+
+  // 来源只与当前总览对象弱关联。
+  const paperMaximumSources = new WeakMap<SubjectScore, { scope: string; paperId: string }>();
   async function request(
     session: AuthSession | undefined,
     path: string,
@@ -808,15 +1019,20 @@ export function createRuiyaProvider(
         throw new ProviderError('NETWORK', `${platformLabel}登录请求未成功`);
       let reportPath = '/report/test/';
       let sessionHost = host;
+      const followLoginTarget = (target: URL) => {
+        const origin = platformCookieJar ? target.origin : `https://${target.host}`;
+        // 跨站登录由签名换取目标站会话，不向新站转发入口站的 Cookie。
+        if (!platformCookieJar && origin !== sessionHost) cookies.clear();
+        sessionHost = origin;
+        reportPath = `${target.pathname}${target.search}`;
+      };
       if (response.status >= 300 && response.status < 400) {
         const location = response.headers.get('location');
         if (!location) throw new ProviderError('UNKNOWN', `${platformLabel}登录跳转结构不符合预期`);
         const target = new URL(location, host);
         if (!allowedHost(target))
           throw new ProviderError('UNKNOWN', `${platformLabel}登录跳转结构不符合预期`);
-        // 平台 Cookie 容器按主机隔离 Cookie，必须沿用跳转给出的协议与主机；其余情况维持 https 升级。
-        sessionHost = platformCookieJar ? target.origin : `https://${target.host}`;
-        reportPath = `${target.pathname}${target.search}`;
+        followLoginTarget(target);
       } else if (response.status !== 200)
         throw new ProviderError('NETWORK', `${platformLabel}登录请求未成功`);
       const html = response.status === 200 ? await response.text() : '';
@@ -854,8 +1070,7 @@ export function createRuiyaProvider(
         if (!location) break;
         const target = new URL(location, sessionHost);
         if (!allowedHost(target)) break;
-        sessionHost = platformCookieJar ? target.origin : `https://${target.host}`;
-        reportPath = `${target.pathname}${target.search}`;
+        followLoginTarget(target);
         verify = await requestWithTimeout(transport, sessionHost + reportPath, {
           credentials,
           redirect: 'manual',
@@ -879,9 +1094,7 @@ export function createRuiyaProvider(
       };
     },
     async getProfile(session, options?: ProviderRequestOptions): Promise<StudentProfile> {
-      const html = await (
-        await request(session, '/report/test/', { signal: options?.signal })
-      ).text();
+      const html = await readReportList(session, options?.signal);
       const name = /欢迎您，\s*([^<\s]+)\s*同学/.exec(htmlText(html))?.[1];
       if (!name) throw new ProviderError('UNKNOWN', `${platformLabel}学生信息结构不符合预期`);
       return { id: session.accountId, displayName: name };
@@ -892,25 +1105,14 @@ export function createRuiyaProvider(
       options?: ProviderRequestOptions,
     ): Promise<ExamSummary[]> {
       if (page.offset && page.offset > 0) return [];
-      const html = await (
-        await request(session, '/report/test/', { signal: options?.signal })
-      ).text();
-      const links = reportLinks(html);
-      return Promise.all(
-        links.map(async (item) => {
-          try {
-            const detail = await (
-              await request(session, `/report/singleGroup/${encodeURIComponent(item.id)}`, {
-                signal: options?.signal,
-              })
-            ).text();
-            const title = reportTitle(detail);
-            return title ? { ...item, name: title } : item;
-          } catch {
-            return item;
-          }
-        }),
-      );
+      const html = await readReportList(session, options?.signal);
+      throwIfAborted(options?.signal);
+      const links = reportLinks(html, preferBlockTitle);
+      await fillReportTitles(session, links, options?.signal);
+      for (const link of links) {
+        if (link.subtitle === link.name) delete link.subtitle;
+      }
+      return links.length ? Object.assign(links, { hasNextPage: false }) : links;
     },
     async getExamResult(
       session,
@@ -925,26 +1127,22 @@ export function createRuiyaProvider(
         })
       ).text();
       const sign = encodeURIComponent(reportSign(html));
-      const results = await parseJson(
-        await request(session, `/api/single/resultsByGroup/${sign}`, {
+      const apiHost = session.providerContext?.host ?? host;
+      const init = {
+        headers: xhrHeaders(reportReferer(apiHost, examId)),
+        signal: requestOptions?.signal,
+      };
+      const [results, sort] = await Promise.all([
+        request(session, `/api/single/resultsByGroup/${sign}`, {
           signal: requestOptions?.signal,
-        }),
-        resultsResponseSchema,
-        `${platformLabel}成绩响应结构不符合预期`,
-      );
+        }).then((response) =>
+          parseJson(response, resultsResponseSchema, `${platformLabel}成绩响应结构不符合预期`),
+        ),
+        optionalReport(session, `/api/single/sortByGroup/${sign}/0`, sortResponseSchema, init),
+      ]);
       const raw = results.Results?.length
         ? parseResults(results, examId)
         : parseResult(html, examId);
-      const init = {
-        headers: xhrHeaders(reportReferer(session.providerContext?.host ?? host, examId)),
-        signal: requestOptions?.signal,
-      };
-      const sort = await optionalReport(
-        session,
-        `/api/single/sortByGroup/${sign}/0`,
-        sortResponseSchema,
-        init,
-      );
       const ranksHidden =
         extendedReports && (Number(results.scoreRank) === 0 || Number(sort?.scoreRank) === 0);
       const gradesOnly =
@@ -976,9 +1174,11 @@ export function createRuiyaProvider(
           /<select\b[^>]*id=["']ddlClass["'][^>]*>[\s\S]*?<option\b[^>]*value=["'](\d+)["']/i.exec(
             html,
           )?.[1];
-        const [rates, compare, lines, learning] = await Promise.all([
-          optionalReport(session, `/api/single/percentByGroup/${sign}`, percentSchema, init),
-          classId
+        const [rates, compare, lines, learning, papers] = await Promise.all([
+          gradesOnly
+            ? undefined
+            : optionalReport(session, `/api/single/percentByGroup/${sign}`, percentSchema, init),
+          classId && !ranksHidden
             ? optionalReport(
                 session,
                 `/api/single/compareByGroup/${sign}/${classId}`,
@@ -986,22 +1186,38 @@ export function createRuiyaProvider(
                 init,
               )
             : undefined,
-          optionalReport(session, `/api/single/getscorelines/${sign}/0`, linesSchema, init),
-          optionalReport(
-            session,
-            `/api/single/getByAbilityTotalScore/${sign}`,
-            learningTotalSchema,
-            init,
-          ),
+          gradesOnly
+            ? undefined
+            : optionalReport(session, `/api/single/getscorelines/${sign}/0`, linesSchema, init),
+          gradesOnly
+            ? undefined
+            : optionalReport(
+                session,
+                `/api/single/getByAbilityTotalScore/${sign}`,
+                learningTotalSchema,
+                init,
+              ),
+          gradesOnly
+            ? []
+            : Promise.all(
+                subjects.map(async (subject) => {
+                  if (!subject.id || subject.status === 'absent') return undefined;
+                  const paperId = subjectIdCandidates(html, subject.id, subject.subject)[0];
+                  const metadata = await optionalReport(
+                    session,
+                    `/api/single/getscorelines/${sign}/${encodeURIComponent(paperId)}`,
+                    linesSchema,
+                    init,
+                  );
+                  const max = reportNumber(metadata?.testsPaper?.TotalScore);
+                  return max !== undefined && max > 0 ? { paperId, max } : undefined;
+                }),
+              ),
         ]);
-        reportSections = examReportSections(
-          gradesOnly ? undefined : rates,
-          ranksHidden ? undefined : compare,
-          gradesOnly ? undefined : lines,
-        );
-        const learningSection = learningTotalSection(learning);
+        reportSections = examReportSections(rates, compare, lines);
+        const learningSection = gradesOnly ? undefined : learningTotalSection(learning);
         if (learningSection) reportSections.push(learningSection);
-        if (!rates)
+        if (!gradesOnly && !rates)
           reportSections.push({
             id: 'comparison-unavailable',
             title: '学科表现',
@@ -1009,24 +1225,15 @@ export function createRuiyaProvider(
           });
         // 考试总览也需要试卷满分；只查询轻量元数据，不预加载逐题或答题卡。
         if (!gradesOnly) {
-          const papers = await Promise.all(
-            subjects.map(async (subject) => {
-              if (!subject.id || subject.status === 'absent') return undefined;
-              const paperId = subjectIdCandidates(html, subject.id, subject.subject)[0];
-              const metadata = await optionalReport(
-                session,
-                `/api/single/getscorelines/${sign}/${encodeURIComponent(paperId)}`,
-                linesSchema,
-                init,
-              );
-              const max = reportNumber(metadata?.testsPaper?.TotalScore);
-              return max !== undefined && max > 0 ? { paperId, max } : undefined;
-            }),
-          );
+          const scope = papers.some((paper) => paper !== undefined)
+            ? await paperMaximumScope(session, apiHost, examId, sign, requestOptions?.reportId)
+            : undefined;
           subjects = subjects.map((subject, index) => {
-            const max = papers[index]?.max;
-            if (max === undefined) return subject;
-            return { ...subject, maxScore: max };
+            const paper = papers[index];
+            if (!paper) return subject;
+            const scored = { ...subject, maxScore: paper.max };
+            if (scope) paperMaximumSources.set(scored, { scope, paperId: paper.paperId });
+            return scored;
           });
           const originalScores = subjects.map(
             (subject) => reportNumber(subject.providerContext?.originalScore) ?? subject.score,
@@ -1053,10 +1260,12 @@ export function createRuiyaProvider(
           }
         }
       }
+      const examName = reportTitle(html) ?? parsed.examName;
       return {
         ...parsed,
         ...maximum,
-        examName: reportTitle(html) ?? parsed.examName,
+        examName,
+        ...(needsReportName(examName, examId) ? { examNameIsFallback: true } : {}),
         subjects: options.extendedReports
           ? [...subjects, ...absentSubjects(html, subjects)]
           : subjects,
@@ -1084,55 +1293,56 @@ export function createRuiyaProvider(
       const subjectIds = subjectIdCandidates(html, subjectId, subject);
       const referer = reportReferer(apiHost, examId);
       const apiHeaders = xhrHeaders(referer);
+      const candidateRequest = async <T>(
+        action: string,
+        candidate: string,
+        schema: z.ZodType<T>,
+        label: string,
+      ) =>
+        parseJson(
+          await request(
+            session,
+            `/api/single/${action}/${encodeURIComponent(sign)}/${encodeURIComponent(candidate)}`,
+            { headers: apiHeaders, signal: options?.signal },
+          ),
+          schema,
+          `${platformLabel}${label}响应结构不符合预期`,
+        );
       let resolvedSubjectId = subjectIds[0] ?? subjectId;
       let subjectSort: z.infer<typeof sortResponseSchema> | undefined;
       let papers: z.infer<typeof papersResponseSchema> | undefined;
       let tsubs: z.infer<typeof tsubsResponseSchema> = {};
+      let resolvedScoreModes: unknown[] = [];
       for (const candidate of subjectIds) {
         resolvedSubjectId = candidate;
-        let candidateSort: z.infer<typeof sortResponseSchema> | undefined;
-        let candidatePapers: z.infer<typeof papersResponseSchema> | undefined;
-        let candidateTsubs: z.infer<typeof tsubsResponseSchema> = {};
-        try {
-          candidateSort = await parseJson(
-            await request(
-              session,
-              `/api/single/sortByGroup/${encodeURIComponent(sign)}/${encodeURIComponent(candidate)}`,
-              { headers: apiHeaders, signal: options?.signal },
-            ),
-            sortResponseSchema,
-            `${platformLabel}科目排名响应结构不符合预期`,
-          );
-        } catch {
-          /* 该候选 ID 可能只适用于题目或答题卡接口。 */
+        // 先完成同一候选的三项读取，才决定是否读取下一个候选。
+        const responses = await Promise.allSettled([
+          candidateRequest('sortByGroup', candidate, sortResponseSchema, '科目排名'),
+          candidateRequest('papersgroup', candidate, papersResponseSchema, '答题卡'),
+          candidateRequest('tsubsByGroup', candidate, tsubsResponseSchema, '题目'),
+        ]);
+        throwIfAborted(options?.signal);
+        for (const response of responses) {
+          if (
+            response.status === 'rejected' &&
+            response.reason instanceof ProviderError &&
+            response.reason.code === 'SESSION_EXPIRED'
+          )
+            throw response.reason;
         }
-        try {
-          candidatePapers = await parseJson(
-            await request(
-              session,
-              `/api/single/papersgroup/${encodeURIComponent(sign)}/${encodeURIComponent(candidate)}`,
-              { headers: apiHeaders, signal: options?.signal },
-            ),
-            papersResponseSchema,
-            `${platformLabel}答题卡响应结构不符合预期`,
-          );
-        } catch {
-          /* 该候选 ID 可能只适用于题目接口。 */
-        }
-        try {
-          candidateTsubs = await parseJson(
-            await request(
-              session,
-              `/api/single/tsubsByGroup/${encodeURIComponent(sign)}/${encodeURIComponent(candidate)}`,
-              { headers: apiHeaders, signal: options?.signal },
-            ),
-            tsubsResponseSchema,
-            `${platformLabel}题目响应结构不符合预期`,
-          );
-        } catch {
-          if (candidate === subjectIds[subjectIds.length - 1])
-            throw new ProviderError('UNKNOWN', `${platformLabel}题目响应结构不符合预期`);
-        }
+        const [sortResponse, papersResponse, topicsResponse] = responses;
+        const lastCandidate = candidate === subjectIds[subjectIds.length - 1];
+        if (topicsResponse.status === 'rejected' && lastCandidate)
+          throw new ProviderError('UNKNOWN', `${platformLabel}题目响应结构不符合预期`);
+        const candidateSort = sortResponse.status === 'fulfilled' ? sortResponse.value : undefined;
+        const candidatePapers =
+          papersResponse.status === 'fulfilled' ? papersResponse.value : undefined;
+        const candidateTsubs = topicsResponse.status === 'fulfilled' ? topicsResponse.value : {};
+        resolvedScoreModes = [
+          candidateSort?.scoreShow,
+          candidatePapers?.scoreShow,
+          candidateTsubs.scoreShow,
+        ];
         if (candidateSort && !subjectSort) subjectSort = candidateSort;
         if (candidatePapers?.papers?.length) papers = candidatePapers;
         if (candidateTsubs.tSubList?.length) {
@@ -1148,11 +1358,35 @@ export function createRuiyaProvider(
           tsubs = candidateTsubs;
           break;
         }
-        if (candidate === subjectIds[subjectIds.length - 1]) tsubs = candidateTsubs;
+        if (lastCandidate) tsubs = candidateTsubs;
       }
       const gradesOnly =
-        extendedReports && (Number(subjectSort?.scoreShow) === 2 || Number(tsubs.scoreShow) === 2);
+        extendedReports &&
+        (cachedSubject?.providerContext?.scoreShow === '2' ||
+          Number(subjectSort?.scoreShow) === 2 ||
+          Number(tsubs.scoreShow) === 2 ||
+          Number(papers?.scoreShow) === 2 ||
+          resolvedScoreModes.some((mode) => Number(mode) === 2));
       const ranksHidden = extendedReports && Number(subjectSort?.scoreRank) === 0;
+      const maximumSource =
+        !gradesOnly &&
+        resolvedScoreModes.some((mode) => mode === 1 || mode === '1') &&
+        cachedResult?.examId === examId &&
+        cachedSubject
+          ? paperMaximumSources.get(cachedSubject)
+          : undefined;
+      const cachedMaximum =
+        maximumSource?.paperId === resolvedSubjectId &&
+        maximumSource.scope ===
+          (await paperMaximumScope(
+            session,
+            apiHost,
+            examId,
+            encodeURIComponent(sign),
+            options?.reportId,
+          ))
+          ? cachedSubject?.maxScore
+          : undefined;
       const questions: QuestionScore[] = (
         extendedReports && tsubs.ErrCount && tsubs.ErrCount !== 0 ? [] : (tsubs.tSubList ?? [])
       )
@@ -1161,20 +1395,25 @@ export function createRuiyaProvider(
           id: String(item.id),
           label: item.no ?? String(item.id),
           score: gradesOnly ? undefined : numberValue(item.mScore),
-          maxScore: numberValue(item.tScore),
+          maxScore: gradesOnly ? undefined : numberValue(item.tScore),
           kind: questionKind(item.type),
           ...(extendedReports && questionKind(item.type) === 'objective'
             ? { myAnswer: item.mAnswer || undefined, answer: item.tAnswer || undefined }
             : {}),
           providerContext: {
-            difference: String(item.mDiff ?? ''),
-            schoolAverage: String(item.sScore ?? ''),
-            classAverage: String(item.cScore ?? ''),
+            ...(gradesOnly
+              ? {}
+              : {
+                  difference: String(item.mDiff ?? ''),
+                  schoolAverage: String(item.sScore ?? ''),
+                  classAverage: String(item.cScore ?? ''),
+                }),
             knowledgePoint: item.zhiShiDian ?? '',
             studentAnswer: item.mAnswer ?? '',
             correctAnswer: item.tAnswer ?? '',
             testImage: item.testImg ?? '',
             videoPath: item.videoPath ?? '',
+            downloadImageWithoutCredentials: 'true',
             ...(extendedReports && questionKind(item.type) === 'subjective' && item.mAnswer
               ? { answerImageAvailable: 'true' }
               : {}),
@@ -1198,21 +1437,25 @@ export function createRuiyaProvider(
           `/api/single/chartByGroup/${encodeURIComponent(sign)}/${encodeURIComponent(resolvedSubjectId)}`,
           chapterResponseSchema,
         ),
-        optional(
-          `/api/single/ablityByGroup/${encodeURIComponent(sign)}/${encodeURIComponent(resolvedSubjectId)}`,
-          abilityResponseSchema,
-        ),
-        optional(
-          `/api/single/${abilityScoreAction}/${encodeURIComponent(sign)}/${encodeURIComponent(resolvedSubjectId)}`,
-          abilityScoreResponseSchema,
-        ),
-        extendedReports
+        gradesOnly
+          ? undefined
+          : optional(
+              `/api/single/ablityByGroup/${encodeURIComponent(sign)}/${encodeURIComponent(resolvedSubjectId)}`,
+              abilityResponseSchema,
+            ),
+        gradesOnly
+          ? undefined
+          : optional(
+              `/api/single/${abilityScoreAction}/${encodeURIComponent(sign)}/${encodeURIComponent(resolvedSubjectId)}`,
+              abilityScoreResponseSchema,
+            ),
+        extendedReports && !gradesOnly && cachedMaximum === undefined
           ? optional(
               `/api/single/getscorelines/${encodeURIComponent(sign)}/${encodeURIComponent(resolvedSubjectId)}`,
               linesSchema,
             )
           : undefined,
-        extendedReports
+        extendedReports && !gradesOnly
           ? optional(
               `/api/single/getScoreByPaperInfoTitle/${encodeURIComponent(sign)}/${encodeURIComponent(resolvedSubjectId)}`,
               questionRatesSchema,
@@ -1223,6 +1466,7 @@ export function createRuiyaProvider(
         ? undefined
         : chapter?.chtList
             ?.map((item) => {
+              if (gradesOnly) return analysisItem(item.title, { 达成等级: item.sLevel });
               const aLabel = extendedReports && chapter.aName ? `${chapter.aName}基准` : '达标分A';
               const bLabel = extendedReports && chapter.bName ? `${chapter.bName}基准` : '达标分B';
               const result = analysisItem(item.title, {
@@ -1296,48 +1540,26 @@ export function createRuiyaProvider(
       if (extendedReports) {
         const rateSection = questionRateSection(questionRates);
         if (rateSection) reportSections.push(rateSection);
-        else if (questions.length)
-          reportSections.push({
-            id: 'question-rates-empty',
-            title: '题组得分率',
-            notes: [questionRates ? '平台未提供本场科目的题组统计。' : '题组统计暂不可用。'],
-          });
         if (chapterAnalysis?.length && chapter?.chtSum) {
           const total = analysisItem('章节合计', {
-            章节总分: chapter.chtSum.total,
-            本人得分: chapter.chtSum.mine,
+            章节总分: gradesOnly ? undefined : chapter.chtSum.total,
+            本人得分: gradesOnly ? undefined : chapter.chtSum.mine,
             整体等级: chapter.chtSum.level,
             [chapter.aName ? `${chapter.aName}基准` : '基准A']:
-              Number(chapter.scoreRank) === 0 ? undefined : chapter.chtSum.one,
+              gradesOnly || Number(chapter.scoreRank) === 0 ? undefined : chapter.chtSum.one,
             [chapter.bName ? `${chapter.bName}基准` : '基准B']:
-              Number(chapter.scoreRank) === 0 ? undefined : chapter.chtSum.two,
+              gradesOnly || Number(chapter.scoreRank) === 0 ? undefined : chapter.chtSum.two,
           });
-          reportSections.push({
-            id: 'chapter-summary',
-            title: '章节概览',
-            items: total ? [total] : undefined,
-            notes: chapter.chtNote ? [htmlText(chapter.chtNote)] : undefined,
-            collapseNotes: true,
-          });
+          const notes = !gradesOnly && chapter.chtNote ? [htmlText(chapter.chtNote)] : undefined;
+          if (total || notes)
+            reportSections.push({
+              id: 'chapter-summary',
+              title: '章节概览',
+              items: total ? [total] : undefined,
+              notes,
+              collapseNotes: true,
+            });
         }
-        if (!chapterAnalysis?.length)
-          reportSections.push({
-            id: 'chapter-empty',
-            title: '知识章节',
-            notes: [chapter ? '平台未提供章节分析。' : '章节分析暂不可用。'],
-          });
-        if (!abilityAnalysis?.length)
-          reportSections.push({
-            id: 'ability-empty',
-            title: '学习能力',
-            notes: [ability ? '平台未提供能力分析。' : '能力分析暂不可用。'],
-          });
-        if (!showLearning && Number(abilityScore?.scoreShow) !== 0)
-          reportSections.push({
-            id: 'learning-status',
-            title: '学能分析',
-            notes: ['学能分析暂不可用。'],
-          });
         if (showLearning) {
           const items = [abilityScore?.dScore, abilityScore?.nScore, abilityScore?.cScore].flatMap(
             (row) => {
@@ -1355,24 +1577,17 @@ export function createRuiyaProvider(
             reportSections.push({ id: 'learning-potential', title: '提分分析', items });
         }
       }
-      const sheetHeaders = sheetFetchHeaders(session.providerContext?.cookie, referer);
-      const answerSheets = (papers?.papers ?? []).flatMap((paper): AnswerSheet[] => {
-        const rawUrl = paper.watermak_pic_url ?? paper.watermark_url ?? paper.pic_url;
-        if (!rawUrl) return [];
-        const url = new URL(rawUrl, apiHost).toString();
-        return [
-          {
-            subject,
-            subjectId: resolvedSubjectId,
-            url,
-            watermarked: rawUrl === paper.watermak_pic_url,
-            headers: sheetHeaders,
-          },
-        ];
-      });
-      const resolvedAnswerSheets = answerSheets.length
-        ? answerSheets
-        : answerSheetLinks(html, apiHost, subject, resolvedSubjectId, sheetHeaders);
+      const answerSheets = reportAnswerSheets(
+        papers,
+        html,
+        apiHost,
+        {
+          subject,
+          subjectId: resolvedSubjectId,
+          headers: sheetFetchHeaders(session.providerContext?.cookie, referer),
+        },
+        gradesOnly,
+      );
       const visibleSubject =
         cachedSubject &&
         (extendedReports
@@ -1424,7 +1639,7 @@ export function createRuiyaProvider(
                 item.rank !== undefined,
             )
         : undefined;
-      const officialMax = reportNumber(metadata?.testsPaper?.TotalScore);
+      const officialMax = cachedMaximum ?? reportNumber(metadata?.testsPaper?.TotalScore);
       return {
         subjectId: resolvedSubjectId,
         subject,
@@ -1438,7 +1653,7 @@ export function createRuiyaProvider(
         abilityScoreAnalysis,
         questions,
         ...(questionScoreSummaries ? { questionScoreSummaries } : {}),
-        answerSheets: resolvedAnswerSheets,
+        answerSheets,
         ...(extendedReports
           ? {
               reportSections,
@@ -1480,23 +1695,14 @@ export function createRuiyaProvider(
             );
             if (data.errCode !== 0 || !data.url)
               throw new ProviderError('NOT_FOUND', '平台未提供此题的作答图片');
-            if (embeddedImageData(data.url))
-              return {
-                subject: `第 ${questionId} 题作答`,
-                subjectId,
-                url: data.url,
-                watermarked: false,
-              };
-            const url = new URL(data.url, apiHost);
-            if (!['http:', 'https:'].includes(url.protocol))
-              throw new ProviderError('UNKNOWN', '平台图片地址无效');
-            return {
+            const sheet = reportSheet(data.url, apiHost, {
               subject: `第 ${questionId} 题作答`,
               subjectId,
-              url: url.toString(),
               watermarked: false,
               headers: sheetFetchHeaders(session.providerContext?.cookie, referer),
-            };
+            });
+            if (!sheet) throw new ProviderError('UNKNOWN', '平台图片地址无效');
+            return sheet;
           },
         }
       : {}),
@@ -1519,7 +1725,6 @@ export function createRuiyaProvider(
       const cachedSubject = cachedResult?.subjects.find((item) => item.id === subjectId);
       const subject = cachedSubject?.subject ?? reportSubject(html, subjectId) ?? subjectId;
       const apiHeaders = xhrHeaders(referer);
-      const sheetHeaders = sheetFetchHeaders(session.providerContext?.cookie, referer);
       let papers: z.infer<typeof papersResponseSchema> | undefined;
       let resolvedSubjectId = subjectId;
       for (const candidate of subjectIdCandidates(html, subjectId, subject)) {
@@ -1542,26 +1747,25 @@ export function createRuiyaProvider(
           /* 尝试下一个候选 ID。 */
         }
       }
-      const answerSheets = (papers?.papers ?? []).flatMap((paper): AnswerSheet[] => {
-        const rawUrl = paper.watermak_pic_url ?? paper.watermark_url ?? paper.pic_url;
-        if (!rawUrl) return [];
-        const url = new URL(rawUrl, apiHost).toString();
-        return [
-          {
-            subject,
-            subjectId: resolvedSubjectId,
-            url,
-            watermarked: rawUrl === paper.watermak_pic_url,
-            headers: sheetHeaders,
-          },
-        ];
-      });
-      return answerSheets.length
-        ? answerSheets
-        : answerSheetLinks(html, apiHost, subject, resolvedSubjectId, sheetHeaders);
+      return reportAnswerSheets(
+        papers,
+        html,
+        apiHost,
+        {
+          subject,
+          subjectId: resolvedSubjectId,
+          headers: sheetFetchHeaders(session.providerContext?.cookie, referer),
+        },
+        extendedReports &&
+          (!cachedSubject ||
+            cachedSubject.providerContext?.scoreShow === '2' ||
+            Number(papers?.scoreShow) === 2),
+      );
     },
     async logout(session) {
       revoked.add(session);
+      reportLists.cancel(listScope(session));
+      titleCaches.delete(listScope(session));
       if (platformCookieJar) await clearPlatformCookies();
     },
   };

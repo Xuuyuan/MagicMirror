@@ -30,8 +30,31 @@ beforeEach(() => {
 it('saves through the legacy API with write-only access and no media read permissions', async () => {
   await saveSheetToLibrary(sheet);
   expect(MediaLibrary.requestPermissionsAsync).toHaveBeenCalledWith(true, []);
-  expect(downloadSheetImage).toHaveBeenCalledWith(sheet.url, sheet.headers);
+  expect(downloadSheetImage).toHaveBeenCalledWith(sheet.url, sheet.headers, undefined, {
+    accountId: undefined,
+    retain: expect.any(Function),
+  });
   expect(MediaLibrary.saveToLibraryAsync).toHaveBeenCalledWith('file:///fictional-cache/sheet.png');
+});
+it('passes the anonymous download policy through when saving a signed image', async () => {
+  await saveSheetToLibrary({ ...sheet, downloadWithoutCredentials: true });
+  expect(downloadSheetImage).toHaveBeenCalledWith(sheet.url, undefined, true, {
+    accountId: undefined,
+    retain: expect.any(Function),
+  });
+});
+it('keeps the account file in use until the album write finishes', async () => {
+  const release = jest.fn();
+  jest.mocked(downloadSheetImage).mockImplementation(async (_url, _headers, _anonymous, use) => {
+    expect(use?.accountId).toBe('fictional-account');
+    use?.retain(release);
+    return 'file:///fictional-cache/sheet.png';
+  });
+  jest.mocked(MediaLibrary.saveToLibraryAsync).mockImplementation(async () => {
+    expect(release).not.toHaveBeenCalled();
+  });
+  await saveSheetToLibrary(sheet, 'fictional-account');
+  expect(release).toHaveBeenCalledTimes(1);
 });
 it('does not download or save when permission is denied', async () => {
   jest

@@ -25,12 +25,15 @@ export interface ExamSummary {
   isUnion?: boolean;
   id: string;
   name: string;
+  subtitle?: string;
   date?: string;
   /** 考试性质（如「周测」「月考」），平台未给出时由 Provider 兜底为「其它」。 */ category?: string;
   subjectCount?: number;
   hasResult?: boolean;
   availability?: 'unavailable';
 }
+/** 仅在平台明确提供分页状态时附加，未知时仍按返回的考试推断。 */
+export type ExamPage = ExamSummary[] & { hasNextPage?: boolean };
 export interface ExamReport {
   id: string;
   name: string;
@@ -94,6 +97,8 @@ export interface ExamResult {
   gradePercentile?: string;
   defeatRates?: DefeatRate[];
   examId: string;
+  /** 当 examId 是内部查询键时，由 Provider 提供可展示的原始考试 ID。 */
+  displayExamId?: string;
   examName: string;
   /** True when the Provider only supplied a generic display name. */ examNameIsFallback?: boolean;
   subjects: SubjectScore[];
@@ -107,6 +112,8 @@ export interface ExamResult {
   ranking?: Ranking;
   rankings?: Ranking[];
   publishedAt?: string;
+  /** ID of the report whose scores this result contains. */
+  resolvedReportId?: string;
   reports?: ExamReport[];
   reportSections?: ReportSection[];
 }
@@ -124,6 +131,10 @@ export interface AnswerSheet {
   url: string;
   watermarked: boolean;
   headers?: Record<string, string>;
+  /** 下载到本地后预览，避免原生图片组件自动附带平台 Cookie。 */
+  downloadWithoutCredentials?: boolean;
+  /** 只有已确认可公开分享的图片地址才允许复制。 */
+  shareableUrl?: boolean;
   region?: ImageRegion;
 }
 /**
@@ -200,6 +211,9 @@ export interface DistributionGroup {
   }[];
 }
 export interface QuestionScore {
+  stepScores?: { label: string; score: number }[];
+  questionType?: string;
+  difficultyLabel?: string;
   id: string;
   label: string;
   score?: number;
@@ -219,6 +233,8 @@ export interface QuestionScoreSummary {
 }
 export interface SubjectDetail {
   subjectId: string;
+  /** 当 subjectId 是组合查询键时使用平台原始科目 ID。 */
+  displaySubjectId?: string;
   subject: string;
   score?: number;
   /** 科目原始卷面分；平台明确提供或可由完整逐题得分合计时设置。 */

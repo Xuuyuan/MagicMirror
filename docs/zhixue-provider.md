@@ -42,7 +42,7 @@ Android WebView 的 incognito 实现会调用全局 removeAllCookies，因此不
 
 原生请求不携带 Cookie；报告 Token 通过请求头发送。请求使用官方公开签名约定，业务时间差 9801 最多校准重试一次；3001 按会话失效处理（依据官方脚本，尚未观察自然过期的真实响应）。HTTP 400 不直接等同于过期；网络、内容未入库、未知结构和权限限制分开处理。没有伪造刷新接口，也不在后台启动隐藏登录页。
 
-当前允许的原生服务主机是 `https://www.zhixue.com` 和 `https://ali-bg.zhixue.com`，用户与考试路由分别查询；拒绝未知主机、非 HTTPS、凭据、非默认端口和额外路径。请求禁止自动重定向。后续遇到新的官方路由应先核实再扩充允许列表。开启调试模式后，与其他平台一样完整记录原生请求和响应，包括完整 URL、Token、成绩，以及请求实际携带和响应可读取的 Cookie 头；未开启调试模式时不记录。当前原生请求不携带 Cookie，调试采集不改变这一请求行为。
+当前允许的原生服务主机是 `https://www.zhixue.com` 和 `https://ali-bg.zhixue.com`，用户与考试路由分别查询；拒绝未知主机、非 HTTPS、凭据、非默认端口和额外路径。请求禁止自动重定向。后续遇到新的官方路由应先核实再扩充允许列表。开启调试模式后，与其他平台一样完整记录原生请求和响应，包括完整 URL、请求头、请求体、响应头和响应正文。诊断记录保存在内存中。
 
 学年由官方 academicYear 提供 code/name/beginTime/endTime，不硬编码日期边界。默认官方当前学年，用户可选择历史学年，选择按本地账号持久化，查询键包含学年；由于当前学生固定，相当于该账号当前学生的选择。切换年份不刷新认证，也不改其他账号。空学年仍为合法结果。
 
@@ -57,6 +57,8 @@ main.title 是报告标题，不作为真实考试名称。Provider 未取得 to
 Provider 提供 getSubjectDetail/getAnswerSheets/getQuestionAnswerSheets，并声明 subjectDetails、questionScores、answerSheets，复用已有科目详情和答题卡查看界面。答题卡接口依据官方报告页公开脚本：`https://static.zhixue.com/activity/app/web-report/2.0.1306/static/js/3.js`。此前已用已有官方会话执行只读请求核对字段与区域映射，未重放密码；真实响应与签名地址仅留在 Git 忽略的分析目录，不能提交。原生布局与交互仍待人工验收。
 
 请求先核对当前学生和考试上下文，确认科目属于该考试，再按官方考试路由调用 `/zhixuebao/report/checksheet/`，携带 examId、paperId 和考试 ID 内保存的 startSchoolYear/endSchoolYear。读取后再次核对学生；取消、过期、撤销会话、错误学生或未知主机不能返回新内容。相同考试的主报告缓存只用于定位科目，不缓存扫描图接口响应。
+
+答题卡和逐题裁图缺少同场缓存时，用主报告核对科目归属并再次确认当前学生，附加报告仍由总览或科目报告按需加载。新版整页答题卡独立校验图片列表，逐题记录及区域供逐题详情和裁图校验。
 
 接口中的 sheetDatas、sheetImages、cutBlockDetail 是 JSON 字符串，独立解析并校验：逐题记录取 userAnswerRecordDTO.answerRecordDetails 的 topicNumber/dispTitle/score/standardScore；保留 0，缺失分数保持未知，未选中的选做题不计入展示。多子题按 subTopicIndex 与 cutBlocks 匹配，显示 dispTopic 和 subTopicScore，不把父题满分复制为每个子题满分。subTopicIndex 可以是负整数标识，不对其施加分数的非负限制。没有可靠标准答案字段时不推断客观题答案。
 

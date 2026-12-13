@@ -1,11 +1,14 @@
-import { useState } from 'react';
-import { View } from 'react-native';
+import { memo, useState } from 'react';
+import { Pressable, View } from 'react-native';
 import { IconButton, Text, useTheme } from 'react-native-paper';
 import type { SubjectAnalysisItem } from './domain/models';
+import { bentoTokens, tabularNumStyle } from './theme';
 import { Badge, Card } from './ui';
+import { ProgressiveRows } from './progressive-rows';
 
-function ChapterRow({ item }: { item: SubjectAnalysisItem }) {
+const ChapterRow = memo(function ChapterRow({ item }: { item: SubjectAnalysisItem }) {
   const theme = useTheme();
+  const tokens = bentoTokens(theme);
   const data = item.scoreBreakdown;
   const max = data?.maxScore;
   const validScale = max !== undefined && Number.isFinite(max) && max > 0;
@@ -25,11 +28,11 @@ function ChapterRow({ item }: { item: SubjectAnalysisItem }) {
       }}
     >
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-        <Text variant="titleSmall" style={{ flex: 1 }}>
+        <Text variant="titleSmall" style={{ flex: 1, fontWeight: '600' }}>
           {item.label}
         </Text>
         {data?.score !== undefined && (
-          <Text variant="bodyMedium">
+          <Text variant="bodyMedium" style={[tabularNumStyle, { fontWeight: '600' }]}>
             {data.score}
             {max !== undefined ? ` / ${max}` : ''}
           </Text>
@@ -44,10 +47,7 @@ function ChapterRow({ item }: { item: SubjectAnalysisItem }) {
               accessibilityLabel={`${item.label} ${entry.label} ${entry.score}，满分 ${max}`}
               style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}
             >
-              <Text
-                variant="labelSmall"
-                style={{ width: 80, color: theme.colors.onSurfaceVariant }}
-              >
+              <Text variant="labelSmall" style={{ width: 80, color: tokens.textMuted }}>
                 {entry.label}
               </Text>
               <View
@@ -55,7 +55,7 @@ function ChapterRow({ item }: { item: SubjectAnalysisItem }) {
                   flex: 1,
                   height: 8,
                   borderRadius: 4,
-                  backgroundColor: theme.colors.surface,
+                  backgroundColor: tokens.subtleSurface,
                 }}
               >
                 <View
@@ -74,7 +74,10 @@ function ChapterRow({ item }: { item: SubjectAnalysisItem }) {
               </View>
               <Text
                 variant="labelSmall"
-                style={{ width: 40, textAlign: 'right', color: theme.colors.onSurfaceVariant }}
+                style={[
+                  tabularNumStyle,
+                  { width: 40, textAlign: 'right', color: tokens.textMuted },
+                ]}
               >
                 {entry.score}
               </Text>
@@ -82,7 +85,7 @@ function ChapterRow({ item }: { item: SubjectAnalysisItem }) {
           ))}
         </View>
       ) : (
-        <Text variant="bodySmall">
+        <Text variant="bodySmall" style={{ color: tokens.textMuted }}>
           {Object.entries(item.values)
             .map(([label, value]) => `${label} ${value}`)
             .join(' · ')}
@@ -90,6 +93,10 @@ function ChapterRow({ item }: { item: SubjectAnalysisItem }) {
       )}
     </View>
   );
+});
+
+function renderChapter(item: SubjectAnalysisItem, index: number) {
+  return <ChapterRow key={`${item.label}-${index}`} item={item} />;
 }
 
 export function ChapterAnalysis({ items }: { items?: SubjectAnalysisItem[] }) {
@@ -98,7 +105,11 @@ export function ChapterAnalysis({ items }: { items?: SubjectAnalysisItem[] }) {
   return (
     <Card>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-        <Text variant="titleMedium">知识章节</Text>
+        <Pressable onPress={() => setExpanded((value) => !value)} style={{ flex: 1 }}>
+          <Text variant="titleMedium" style={{ fontWeight: '700' }}>
+            知识章节
+          </Text>
+        </Pressable>
         <IconButton
           style={{ marginVertical: 0 }}
           icon={expanded ? 'chevron-up' : 'chevron-down'}
@@ -106,8 +117,7 @@ export function ChapterAnalysis({ items }: { items?: SubjectAnalysisItem[] }) {
           onPress={() => setExpanded((value) => !value)}
         />
       </View>
-      {expanded &&
-        items.map((item, index) => <ChapterRow key={`${item.label}-${index}`} item={item} />)}
+      {expanded && <ProgressiveRows items={items} renderItem={renderChapter} />}
     </Card>
   );
 }

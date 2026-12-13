@@ -7,6 +7,7 @@ import type {
   ExamBindingCandidate,
   ExamBindingPreview,
   ExamBindingResult,
+  ExamPage,
   ExamResult,
   ExamSummary,
   ProviderCapabilities,
@@ -23,11 +24,16 @@ export interface ScoreProviderMetadata {
   /** 仅用于平台选择界面的名称补充。 */ remark?: string;
   description: string;
   officialDomain?: string;
+  /** 原生 Cookie 容器在本地账号记录之间共享。 */ usesSharedCookieSession?: boolean;
 }
 export interface ProviderRequestOptions {
   signal?: AbortSignal;
+  /** 列表先展示基础字段，附加属性由 getExamExtras 按需补全。 */
+  deferExtras?: boolean;
   /** 平台报告选择器中的报告 ID；缺省使用官方第一条报告。 */
   reportId?: string;
+  /** 仅供逐题作答定位复用近期解析结果，平台仍须核对当前身份、权限与图源。 */
+  cachedSubject?: SubjectDetail;
 }
 export interface PasswordLoginMethod {
   id: string;
@@ -56,7 +62,12 @@ export interface ScoreProvider {
     session: AuthSession,
     page?: { offset?: number; academicYear?: string },
     options?: ProviderRequestOptions,
-  ): Promise<ExamSummary[]>;
+  ): Promise<ExamPage>;
+  getExamExtras?(
+    session: AuthSession,
+    examId: string,
+    options?: ProviderRequestOptions,
+  ): Promise<Pick<ExamSummary, 'isUnion'>>;
   getExamResult(
     session: AuthSession,
     examId: string,

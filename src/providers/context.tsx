@@ -11,7 +11,9 @@ import { hydratePreferences, useAppStore } from '@/src/state/app';
 import { schemeColors } from '@/src/theme';
 import { ProviderError } from '@/src/domain/models';
 import { UpdateProvider } from '@/src/update-provider';
+import { createAccountQueryCache } from '@/src/services/query-cache';
 const queryClient = new QueryClient({
+  queryCache: createAccountQueryCache(),
   defaultOptions: {
     queries: {
       retry: (failureCount, error) =>
@@ -30,7 +32,18 @@ export function AppProviders() {
   }, []);
   const theme = useMemo(() => {
     const base = dark ? MD3DarkTheme : MD3LightTheme;
-    return { ...base, colors: { ...base.colors, ...schemeColors(seedColor, dark) } };
+    const generated = schemeColors(seedColor, dark);
+    return {
+      ...base,
+      colors: {
+        ...base.colors,
+        ...generated,
+        elevation: {
+          ...(base.colors.elevation ?? {}),
+          ...(generated.elevation ?? {}),
+        },
+      },
+    };
   }, [seedColor, dark]);
   return (
     <SafeAreaProvider>
@@ -45,7 +58,7 @@ export function AppProviders() {
               <Stack
                 screenOptions={{
                   headerShown: false,
-                  animation: 'fade',
+                  animation: 'slide_from_right',
                   statusBarStyle: dark ? 'light' : 'dark',
                   contentStyle: { backgroundColor: theme.colors.background },
                 }}

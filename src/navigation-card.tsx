@@ -1,40 +1,60 @@
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
+import type { ComponentProps } from 'react';
 import { View } from 'react-native';
-import { Card, List } from 'react-native-paper';
+import { Text } from 'react-native-paper';
+import { BentoCard, useBentoTheme } from './bento';
+import { radius, spacing } from './theme';
+
+type IconName = ComponentProps<typeof MaterialCommunityIcons>['name'];
 
 export function NavigationCard({
   title,
+  subtitle,
   icon,
   external = false,
   onPress,
 }: {
   title: string;
-  icon: string;
+  subtitle?: string;
+  icon: IconName;
   external?: boolean;
   onPress: () => void;
 }) {
+  const tokens = useBentoTheme();
   return (
-    <Card
-      mode="contained"
-      accessibilityRole={external ? 'link' : 'button'}
+    <BentoCard
       accessibilityLabel={title}
       onPress={onPress}
+      padding="md"
+      style={{ flexDirection: 'row', alignItems: 'center', gap: spacing.md }}
     >
-      <View pointerEvents="none">
-        <List.Item
-          title={title}
-          style={{ paddingHorizontal: 16 }}
-          left={(props) => (
-            <List.Icon {...props} style={[props.style, { marginHorizontal: 0 }]} icon={icon} />
-          )}
-          right={(props) => (
-            <List.Icon
-              {...props}
-              style={[props.style, { marginHorizontal: 0 }]}
-              icon={external ? 'open-in-new' : 'chevron-right'}
-            />
-          )}
-        />
+      <View
+        style={{
+          width: 38,
+          height: 38,
+          borderRadius: radius.sm,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: tokens.subtleSurface,
+        }}
+      >
+        <MaterialCommunityIcons name={icon} size={20} color={tokens.accent} />
       </View>
-    </Card>
+      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+        <Text variant="titleSmall" style={{ fontWeight: '600', color: tokens.text }}>
+          {title}
+        </Text>
+        {subtitle ? (
+          <Text variant="bodySmall" style={{ color: tokens.textMuted }} numberOfLines={1}>
+            {subtitle}
+          </Text>
+        ) : null}
+      </View>
+      <MaterialCommunityIcons
+        name={external ? 'open-in-new' : 'chevron-right'}
+        size={20}
+        color={tokens.textMuted}
+      />
+    </BentoCard>
   );
 }

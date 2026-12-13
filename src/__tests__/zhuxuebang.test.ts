@@ -1,6 +1,7 @@
 import { createZhuxuebangProvider } from '@/src/providers/zhuxuebang';
 import { providerRegistry } from '@/src/providers/registry';
 import { bytesToBase64, utf8ToBytes } from '@/src/providers/codec';
+import { nextExamPageOffset } from '@/src/services/exams';
 import type { AuthSession, ExamResult, SubjectScore } from '@/src/domain/models';
 
 const session: AuthSession = {
@@ -131,10 +132,35 @@ describe('助学帮基础查询（虚构数据，无网络）', () => {
     const { provider, transport } = setup([
       ok({ list: [{ ...exam, isAllowQuery: false }], pageIndex: 2, pageSize: 20, count: 21 }),
     ]);
-    await expect(provider.getExamList(session, { offset: 20 })).resolves.toEqual([
+    const last = await provider.getExamList(session, { offset: 20 });
+    expect([...last]).toEqual([
       { id: '1001', name: '虚构考试', date: '2026-09-01', category: '月考' },
     ]);
+    expect(last.hasNextPage).toBe(false);
     expect(requestAt(transport, 0).body).toEqual({ pageIndex: 2, pageSize: 20, stuId: 11 });
+  });
+  it('列表可缺少父考试编号和查询标志，详情仍需完整的考试状态', async () => {
+    const list = [101, 102, 103].map((examNo) => ({
+      examNo,
+      examName: `模拟考试${examNo}`,
+      stuNo: 'fictional-student',
+      examTime: '2026-01-01 00:00:00',
+      examType: '模拟考',
+    }));
+    const { provider, transport } = setup([
+      ok({ list, pageIndex: 0, pageSize: 0, count: 3 }),
+      ok({ ...list[0], examPno: 0 }),
+      ok({ ...list[1], isAllowQuery: true }),
+    ]);
+    const page = await provider.getExamList(session);
+    expect(page.map((item) => item.id)).toEqual(['101', '102', '103']);
+    expect(page.hasNextPage).toBe(false);
+    for (const id of ['101', '102']) {
+      await expect(provider.getExamResult(session, id)).rejects.toThrow(
+        '助学帮考试状态结构不符合预期',
+      );
+    }
+    expect(transport).toHaveBeenCalledTimes(3);
   });
   it('拒绝错误分页返回和负 offset', async () => {
     const { provider, transport } = setup([ok({ list: [], pageIndex: 1, pageSize: 20, count: 0 })]);
@@ -147,10 +173,18 @@ describe('助学帮基础查询（虚构数据，无网络）', () => {
     });
   });
   it('兼容官方返回的零分页占位字段，到总数后结束加载', async () => {
-    const page = ok({ list: [exam], pageIndex: 0, pageSize: 0, count: 1 });
-    const { provider } = setup([page, page]);
-    await expect(provider.getExamList(session)).resolves.toHaveLength(1);
-    await expect(provider.getExamList(session, { offset: 1 })).resolves.toEqual([]);
+    const list = Array.from({ length: 20 }, (_, examNo) => ({ ...exam, examNo }));
+    const data = { pageIndex: 0, pageSize: 0, count: 21 };
+    const finalPage = ok({ ...data, list: [exam] });
+    const { provider, transport } = setup([ok({ ...data, list }), finalPage, finalPage]);
+    const first = await provider.getExamList(session);
+    const offset = nextExamPageOffset(first, [first], 0);
+    expect(offset).toBe(20);
+    const last = await provider.getExamList(session, { offset });
+    expect(last).toHaveLength(1);
+    expect(nextExamPageOffset(last, [first, last], 20)).toBeUndefined();
+    expect(transport).toHaveBeenCalledTimes(2);
+    await expect(provider.getExamList(session, { offset: 21 })).resolves.toEqual([]);
   });
   it('考试日期不展示官方返回的零点时间', async () => {
     const { provider } = setup([
@@ -511,32 +545,22 @@ describe('助学帮答题卡和逐题明细（虚构数据，无网络）', () =
   ])('原始分缺失、题目不完整或差值超出范围时不推算 %j', async (subject) => {
     expect((await summaryDetail(subject)).questionScoreSummaries).toBeUndefined();
   });
-  it.each([-1, 6])('客观题得分缺失或超过满分时不推算 %s', async (stuScore) => {
-    const content = {
-      onlineQues: [
-        {
-          ...questions.onlineQues[0],
-          queList: questions.onlineQues[0].queList.map((item, i) =>
-            i === 0 ? { ...item, stuScore } : item,
-          ),
-        },
-      ],
-    };
-    expect((await summaryDetail({}, content)).questionScoreSummaries).toBeUndefined();
-  });
-  it('小题满分缺失时不推算', async () => {
-    const content = {
-      onlineQues: [
-        {
-          ...questions.onlineQues[0],
-          queList: questions.onlineQues[0].queList.map((item, i) =>
-            i === 0 ? { ...item, queScore: -1 } : item,
-          ),
-        },
-      ],
-    };
-    expect((await summaryDetail({}, content)).questionScoreSummaries).toBeUndefined();
-  });
+  it.each([{ stuScore: -1 }, { stuScore: 6 }, { queScore: -1 }])(
+    '客观题得分缺失、超出范围或满分缺失时不推算 %j',
+    async (invalid) => {
+      const content = {
+        onlineQues: [
+          {
+            ...questions.onlineQues[0],
+            queList: questions.onlineQues[0].queList.map((item, i) =>
+              i === 0 ? { ...item, ...invalid } : item,
+            ),
+          },
+        ],
+      };
+      expect((await summaryDetail({}, content)).questionScoreSummaries).toBeUndefined();
+    },
+  );
   it('答题卡发送当前考试上下文，只返回官方 HTTPS 无水印扫描图', async () => {
     const urls = [
       'https://data.wylkyj.com/AnswerSheet/fictional/a.png?signature=fake',
@@ -809,9 +833,13 @@ describe('助学帮答题卡和逐题明细（虚构数据，无网络）', () =
       ok(exam),
       ok(scores),
     ]);
-    await expect(provider.getSubjectDetail!(session, '1001', 'SUB1', result)).rejects.toMatchObject(
-      { code: 'RESTRICTED' },
-    );
+    await expect(
+      provider.getSubjectDetail!(session, '1001', 'SUB1', result),
+    ).resolves.toMatchObject({
+      score: 120,
+      questions: undefined,
+      questionNotice: expect.stringContaining('暂未开放'),
+    });
     await expect(provider.getExamResult(session, '1001')).resolves.toMatchObject({
       totalScore: 210,
     });
