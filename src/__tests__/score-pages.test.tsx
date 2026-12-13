@@ -66,6 +66,7 @@ jest.mock('expo-router', () => ({
     subjectId: '化学',
     subject: '化学',
     examName: mockRouteExamName,
+    examSubtitle: mockProviderId === 'ruiya' ? '高三物理组 报告' : undefined,
   }),
 }));
 jest.mock('../accounts-context', () => ({
@@ -389,7 +390,7 @@ jest.mock('../bento', () => ({
 jest.mock('../ui', () => ({
   Screen: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   Body: ({ children }: { children: ReactNode }) => <div data-testid="body">{children}</div>,
-  Card: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  Card: ({ children }: { children: ReactNode }) => <div data-card="true">{children}</div>,
   Badge: ({ label }: { label: string }) => <span data-testid="badge">{label}</span>,
   showToast: jest.fn(),
   Header: ({
@@ -1267,6 +1268,72 @@ it('得分区间分布隐藏 0% 区间，剔除全零题，并在展开收起时
   }
 });
 
+it('睿芽保留分组副标题，科目卡片和详情均隐藏占位等第', async () => {
+  const grade = mockSubject.grade;
+  mockProviderId = 'ruiya';
+  mockSubject.grade = ' - ';
+  try {
+    await act(async () =>
+      root.render(
+        <>
+          <Result />
+          <Subject />
+        </>,
+      ),
+    );
+    expect(container.querySelector('[data-testid="header-subtitle"]')?.textContent).toBe(
+      '高三物理组 报告',
+    );
+    const badges = () =>
+      Array.from(container.querySelectorAll('[data-testid="badge"]'), (node) => node.textContent);
+    expect(badges().some((label) => label?.trim().startsWith('-'))).toBe(false);
+    mockSubject.grade = 'A';
+    await act(async () =>
+      root.render(
+        <>
+          <Result />
+          <Subject />
+        </>,
+      ),
+    );
+    expect(badges().filter((label) => label?.startsWith('A'))).toHaveLength(2);
+  } finally {
+    mockSubject.grade = grade;
+  }
+});
+
+it('智学网未结算时隐藏空卡片，保留独立信息并在总分发布后恢复', async () => {
+  const previous = { ...mockResult };
+  mockProviderId = 'zhixue';
+  delete mockResult.totalScore;
+  delete mockResult.originalTotalScore;
+  try {
+    await act(async () => root.render(<Result />));
+    expect(container.textContent).not.toContain('总分');
+    expect(container.querySelector('[data-card]:empty')).toBeNull();
+    expect(container.textContent).toContain('化学');
+    mockResult.participantCount = 120;
+    await act(async () => root.render(<Result />));
+    expect(container.textContent).toContain('考生人数 120 人');
+    expect(container.textContent).not.toContain('总分');
+    delete mockResult.participantCount;
+    mockResult.grade = 'B';
+    await act(async () => root.render(<Result />));
+    expect(container.textContent).toContain('总分B');
+    delete mockResult.grade;
+    mockResult.originalTotalScore = 0;
+    await act(async () => root.render(<Result />));
+    expect(container.textContent).toContain('原始 0');
+    mockResult.totalScore = 0;
+    await act(async () => root.render(<Result />));
+    expect(container.textContent).toContain('总分0 / 200');
+  } finally {
+    delete mockResult.grade;
+    delete mockResult.participantCount;
+    Object.assign(mockResult, previous);
+  }
+});
+
 it.each([true, false])('总分头部展示等级、发布时间，人数旁展示联考属性 %s', async (isUnion) => {
   Object.assign(mockResult, {
     grade: 'B4',
@@ -1831,6 +1898,7 @@ it('答题详情在没有逐题与答题卡时给出说明，加载失败可重�
     mockSheets = { data: undefined, isPending: true };
     await act(async () => root.render(<Subject />));
     expect(container.textContent).toContain('答题详情');
+    expect(container.textContent).not.toContain('概览分析');
     expect(container.textContent).not.toContain('平台未提供本科目');
     // 未声明带分数标注答题卡的平台只说明逐题得分缺失。
     get.mockReturnValue(undefined);

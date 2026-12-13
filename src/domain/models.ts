@@ -25,6 +25,7 @@ export interface ExamSummary {
   isUnion?: boolean;
   id: string;
   name: string;
+  subtitle?: string;
   date?: string;
   /** 考试性质（如「周测」「月考」），平台未给出时由 Provider 兜底为「其它」。 */ category?: string;
   subjectCount?: number;

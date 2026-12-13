@@ -266,5 +266,8 @@ export function questionRateSection(
       ),
     };
   });
-  return { id: 'question-rates', title: '题组得分率', comparisons };
+  const visible = comparisons.filter((row) => row.series.length > 0);
+  return visible.length
+    ? { id: 'question-rates', title: '题组得分率', comparisons: visible }
+    : undefined;
 }

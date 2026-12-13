@@ -139,6 +139,29 @@ describe('助学帮基础查询（虚构数据，无网络）', () => {
     expect(last.hasNextPage).toBe(false);
     expect(requestAt(transport, 0).body).toEqual({ pageIndex: 2, pageSize: 20, stuId: 11 });
   });
+  it('列表可缺少父考试编号和查询标志，详情仍需完整的考试状态', async () => {
+    const list = [101, 102, 103].map((examNo) => ({
+      examNo,
+      examName: `模拟考试${examNo}`,
+      stuNo: 'fictional-student',
+      examTime: '2026-01-01 00:00:00',
+      examType: '模拟考',
+    }));
+    const { provider, transport } = setup([
+      ok({ list, pageIndex: 0, pageSize: 0, count: 3 }),
+      ok({ ...list[0], examPno: 0 }),
+      ok({ ...list[1], isAllowQuery: true }),
+    ]);
+    const page = await provider.getExamList(session);
+    expect(page.map((item) => item.id)).toEqual(['101', '102', '103']);
+    expect(page.hasNextPage).toBe(false);
+    for (const id of ['101', '102']) {
+      await expect(provider.getExamResult(session, id)).rejects.toThrow(
+        '助学帮考试状态结构不符合预期',
+      );
+    }
+    expect(transport).toHaveBeenCalledTimes(3);
+  });
   it('拒绝错误分页返回和负 offset', async () => {
     const { provider, transport } = setup([ok({ list: [], pageIndex: 1, pageSize: 20, count: 0 })]);
     await expect(provider.getExamList(session, { offset: -1 })).rejects.toMatchObject({

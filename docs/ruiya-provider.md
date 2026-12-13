@@ -1,6 +1,6 @@
 # 睿芽 Provider
 
-- 官方域名：`https://ruiya.onlyets.com`。
+- 官方入口：`https://ruiya.onlyets.com`。登录跳转至 `ruiya.xueqingroom.cn` 时使用 HTTPS 交换签名，跨站不转发入口 Cookie，后续报告使用目标站会话。
 - 登录方式：官方 ASP.NET 表单、官网 RSA 密码加密及会话 Cookie；凭据由应用安全存储管理。保留睿芽的 HTTPS 和手工 Cookie 请求方式。
 - 与百分智复用 `createRuiyaProvider` 及统一报告模型；睿芽注册实例启用 `extendedReports`，学能接口使用官网的 `getByAbilityScore`。
 

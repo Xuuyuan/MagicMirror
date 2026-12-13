@@ -6,6 +6,7 @@ const provider = createRuiyaProvider(undefined, {
   host: 'https://www.bfzks.com',
   providerId: 'bfzks',
   platformLabel: providerLabels.bfzks.name,
+  preferBlockTitle: true,
   // 百分智账号使用官网的“报告查询”类型。
   system: '1',
   allowedHosts: ['xueqingroom.cn'],

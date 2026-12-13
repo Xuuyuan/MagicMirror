@@ -14,6 +14,7 @@ import type {
   SubjectStatistic,
 } from '@/src/domain/models';
 import { GradeBadge } from '@/src/grade-badge';
+import { formatGradeLabel } from '@/src/services/score-display';
 import { ReportSections } from '@/src/report-sections';
 import { isNetworkError } from '@/src/services/errors';
 import { examDisplayName } from '@/src/services/exam-display';
@@ -462,15 +463,17 @@ function ReportPicker({
 
 export default function Result() {
   const tokens = useBentoTheme();
-  const { accountId, examId, examName } = useLocalSearchParams<{
+  const { accountId, examId, examName, examSubtitle } = useLocalSearchParams<{
     accountId: string;
     examId: string;
     examName?: string;
+    examSubtitle?: string;
   }>();
   const { accounts } = useAccounts();
   const account = accounts.find((item) => item.id === accountId);
   const revision = account?.revision;
   const showAbsent = useAppStore((state) => state.showAbsentSubjects);
+  const gradeMode = useAppStore((state) => state.septnetGradeDisplay);
   const showSubjectRateComparison = useAppStore((state) => state.showSubjectRateComparison);
   const dismissedNotices = useAppStore((state) => state.dismissedNotices);
   const dismissNotice = useAppStore((state) => state.dismissNotice);
@@ -501,6 +504,23 @@ export default function Result() {
   const notice =
     result.notice && noticeKey && !dismissedNotices.includes(noticeKey) ? result.notice : undefined;
 
+  const totalGrade = formatGradeLabel(
+    account?.providerId,
+    result.grade?.trim(),
+    result.gradePercentile?.trim(),
+    gradeMode,
+  );
+  const hasScore = result.totalScore !== undefined || result.originalTotalScore !== undefined;
+  const showTotal = hasScore || !!totalGrade;
+  const showParticipants =
+    result.participantCount !== undefined &&
+    !result.statistics?.some((stat) => stat.participantCount !== undefined);
+  const showSummary =
+    showTotal ||
+    (result.reports?.length ?? 0) > 1 ||
+    showParticipants ||
+    !!result.publishedAt ||
+    !!result.statistics?.length;
   const hasTotalRing =
     result.totalScore !== undefined &&
     result.maxTotalScore !== undefined &&
@@ -528,6 +548,7 @@ export default function Result() {
     <Screen>
       <DetailHeader
         title={displayName}
+        subtitle={examSubtitle !== displayName ? examSubtitle : undefined}
         label="考试ID"
         value={result.displayExamId ?? result.examId}
       />
@@ -550,85 +571,97 @@ export default function Result() {
             }}
           />
         ) : null}
-        <Card>
-          {result.reports && result.reports.length > 1 ? (
-            <View style={{ gap: 8 }}>
-              <Text variant="labelLarge">报告</Text>
-              <ReportPicker
-                reports={result.reports}
-                selected={selectedReport}
-                onChange={setReportId}
-              />
-            </View>
-          ) : null}
-
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
-            {hasTotalRing ? (
-              <ScoreRing progress={totalRatio} size={64} strokeWidth={6} color={totalRingColor} />
-            ) : null}
-            <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-              <View
-                style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}
-              >
-                <Text variant="labelLarge" style={{ color: tokens.textMuted }}>
-                  总分
-                </Text>
-                <GradeBadge
-                  providerId={account?.providerId}
-                  grade={result.grade}
-                  percentile={result.gradePercentile}
+        {showSummary && (
+          <Card>
+            {result.reports && result.reports.length > 1 ? (
+              <View style={{ gap: 8 }}>
+                <Text variant="labelLarge">报告</Text>
+                <ReportPicker
+                  reports={result.reports}
+                  selected={selectedReport}
+                  onChange={setReportId}
                 />
               </View>
-              {(result.totalScore !== undefined || result.originalTotalScore !== undefined) && (
-                <View
-                  style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}
-                >
-                  {result.totalScore !== undefined && (
-                    <Text variant="displaySmall" style={[tabularNumStyle, { fontWeight: '700' }]}>
-                      {result.totalScore}
-                      {result.maxTotalScore !== undefined && (
+            ) : null}
+
+            {showTotal && (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+                {hasTotalRing ? (
+                  <ScoreRing
+                    progress={totalRatio}
+                    size={64}
+                    strokeWidth={6}
+                    color={totalRingColor}
+                  />
+                ) : null}
+                <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+                  <View
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}
+                  >
+                    <Text variant="labelLarge" style={{ color: tokens.textMuted }}>
+                      总分
+                    </Text>
+                    {totalGrade && <Badge label={totalGrade} />}
+                  </View>
+                  {hasScore && (
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'baseline',
+                        gap: 8,
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      {result.totalScore !== undefined && (
                         <Text
-                          variant="bodyMedium"
-                          style={[tabularNumStyle, { color: tokens.textMuted }]}
+                          variant="displaySmall"
+                          style={[tabularNumStyle, { fontWeight: '700' }]}
                         >
-                          {' '}
-                          / {result.maxTotalScore}
+                          {result.totalScore}
+                          {result.maxTotalScore !== undefined && (
+                            <Text
+                              variant="bodyMedium"
+                              style={[tabularNumStyle, { color: tokens.textMuted }]}
+                            >
+                              {' '}
+                              / {result.maxTotalScore}
+                            </Text>
+                          )}
                         </Text>
                       )}
-                    </Text>
+                      {result.originalTotalScore !== undefined ? (
+                        <Text
+                          variant="bodySmall"
+                          style={[tabularNumStyle, { color: tokens.textMuted }]}
+                        >
+                          原始 {result.originalTotalScore}
+                        </Text>
+                      ) : null}
+                    </View>
                   )}
-                  {result.originalTotalScore !== undefined ? (
-                    <Text
-                      variant="bodySmall"
-                      style={[tabularNumStyle, { color: tokens.textMuted }]}
-                    >
-                      原始 {result.originalTotalScore}
-                    </Text>
-                  ) : null}
                 </View>
-              )}
-            </View>
-          </View>
+              </View>
+            )}
 
-          {result.participantCount !== undefined &&
-          !result.statistics?.some((stat) => stat.participantCount !== undefined) ? (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <Text style={tabularNumStyle}>考生人数 {result.participantCount} 人</Text>
-              {result.isUnion !== undefined && (
-                <Badge
-                  label={result.isUnion ? '联考' : '校考'}
-                  tone={result.isUnion ? 'primary' : 'default'}
-                />
-              )}
-            </View>
-          ) : null}
-          {result.publishedAt && (
-            <Text variant="bodySmall" style={[tabularNumStyle, { color: tokens.textMuted }]}>
-              发布时间 {result.publishedAt}
-            </Text>
-          )}
-          {result.statistics?.length ? <StatisticsGrid statistics={result.statistics} /> : null}
-        </Card>
+            {showParticipants ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Text style={tabularNumStyle}>考生人数 {result.participantCount} 人</Text>
+                {result.isUnion !== undefined && (
+                  <Badge
+                    label={result.isUnion ? '联考' : '校考'}
+                    tone={result.isUnion ? 'primary' : 'default'}
+                  />
+                )}
+              </View>
+            ) : null}
+            {result.publishedAt && (
+              <Text variant="bodySmall" style={[tabularNumStyle, { color: tokens.textMuted }]}>
+                发布时间 {result.publishedAt}
+              </Text>
+            )}
+            {result.statistics?.length ? <StatisticsGrid statistics={result.statistics} /> : null}
+          </Card>
+        )}
         <RankingSummary
           rankings={result.rankings}
           ranking={result.ranking}

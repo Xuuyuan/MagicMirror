@@ -394,6 +394,11 @@ const ExamCard = memo(function ExamCard({
           >
             {item.name}
           </Text>
+          {item.subtitle ? (
+            <Text variant="bodySmall" style={{ color: tokens.textMuted }}>
+              {item.subtitle}
+            </Text>
+          ) : null}
           <ExamMeta
             exam={isUnion === undefined ? item : { ...item, isUnion }}
             loading={loadingThis}
@@ -536,7 +541,12 @@ export default function ExamsHome() {
       }
       router.push({
         pathname: '/result',
-        params: { accountId, examId: exam.id, examName: exam.name },
+        params: {
+          accountId,
+          examId: exam.id,
+          examName: exam.name,
+          ...(exam.subtitle ? { examSubtitle: exam.subtitle } : {}),
+        },
       });
     },
     [accountId, loadExam],

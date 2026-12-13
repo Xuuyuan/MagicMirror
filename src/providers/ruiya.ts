@@ -39,6 +39,8 @@ export interface RuiyaProviderOptions {
   platformLabel?: string;
   system?: string;
   allowedHosts?: string[];
+  /** 列表链接是报告入口时优先使用同一考试块的唯一标题。 */
+  preferBlockTitle?: boolean;
   extendedReports?: boolean;
   abilityScoreAction?: 'getAbilityScore' | 'getByAbilityScore';
   /**
@@ -228,8 +230,9 @@ function openReportTitle(content: string) {
     const [id] = ids;
     if (!/^[A-Za-z0-9]+$/.test(id)) return;
     const titles = new Set<string>();
-    for (const item of block.matchAll(/<div\b[^>]*>([^<]+)<\/div>/gi)) {
-      const title = /^(.+?)\s*测评报告(?:\s*年级：[^\s]+)?$/.exec(htmlText(item[1]))?.[1];
+    for (const item of block.matchAll(/<div\b[^>]*>((?:(?!<\/?div\b)[\s\S])*)<\/div>/gi)) {
+      if (/<a\b/i.test(item[1])) continue;
+      const title = /^(.+?)\s*测评报告(?:\s*年级\s*[:：]\s*[^\s]+)?$/.exec(htmlText(item[1]))?.[1];
       if (title && !needsReportName(title, id)) titles.add(title);
     }
     if (titles.size === 1) return { id, name: [...titles][0] };
@@ -237,7 +240,7 @@ function openReportTitle(content: string) {
   }
 }
 
-function reportLinks(html: string): ExamSummary[] {
+function reportLinks(html: string, preferBlockTitle = false): ExamSummary[] {
   const results = new Map<string, ExamSummary>();
   const pattern = /<a[^>]+href=["'](\/report\/singleGroup\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   let match: RegExpExecArray | null;
@@ -246,8 +249,10 @@ function reportLinks(html: string): ExamSummary[] {
     if (!id) continue;
     const name = htmlText(match[2]);
     const previous = results.get(id);
-    if (!previous || (needsReportName(previous.name, id) && !needsReportName(name, id)))
-      results.set(id, { id, name, hasResult: true });
+    const item = previous ?? { id, name, hasResult: true };
+    if (needsReportName(item.name, id) && !needsReportName(name, id)) item.name = name;
+    if (groupReportLabel.test(name)) item.subtitle = name;
+    results.set(id, item);
   }
   const blockTitles = new Map<string, string | undefined>();
   const dayPattern = /<div[^>]+id=["'](day_[^"']+)["'][^>]*>([\s\S]*?)(?=<div[^>]+id=["']day_|$)/gi;
@@ -284,15 +289,24 @@ function reportLinks(html: string): ExamSummary[] {
   }
   for (const [id, name] of blockTitles) {
     const exam = results.get(id);
-    if (name && exam?.hasResult && needsReportName(exam.name, id)) exam.name = name;
+    if (!name || !exam?.hasResult || name === exam.name) continue;
+    if (needsReportName(exam.name, id)) exam.name = name;
+    else if (preferBlockTitle) {
+      exam.subtitle ??= exam.name;
+      exam.name = name;
+    }
   }
   return [...results.values()];
 }
+
+const groupReportLabel =
+  /^(?:(?:初|高)[一二三123](?:年级)?\s*(?:(?:物理|历史|文科|理科)组?)?|(?:物理|历史)组|(?:文科|理科)组?)\s*报告$/;
 
 function needsReportName(name: string, id: string): boolean {
   return (
     !name ||
     name === id ||
+    groupReportLabel.test(name) ||
     /^(?:报告|考试报告|测评报告|成绩报告|报告详情|(?:点击)?查看(?:报告|成绩|详情))$/.test(name)
   );
 }
@@ -807,14 +821,23 @@ export function createRuiyaProvider(
   /** 平台 Cookie 容器模式下 Cookie 由容器携带，请求不再手工附加 Cookie 头。 */
   const platformCookieJar = options.platformCookieJar ?? false;
   const extendedReports = options.extendedReports ?? false;
+  const preferBlockTitle = options.preferBlockTitle ?? false;
   const abilityScoreAction = options.abilityScoreAction ?? 'getAbilityScore';
   const credentials: RequestCredentials = platformCookieJar ? 'include' : 'omit';
   const allowedHosts = new Set([new URL(host).hostname, ...(options.allowedHosts ?? [])]);
-  const allowedHost = (target: URL): boolean =>
-    ['http:', 'https:'].includes(target.protocol) &&
-    Array.from(allowedHosts).some(
+  const allowedHost = (target: URL): boolean => {
+    if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password)
+      return false;
+    if (
+      providerId === defaultProviderId &&
+      host === defaultHost &&
+      target.hostname === 'ruiya.xueqingroom.cn'
+    )
+      return !target.port;
+    return Array.from(allowedHosts).some(
       (allowed) => target.hostname === allowed || target.hostname.endsWith(`.${allowed}`),
     );
+  };
   const revoked = new WeakSet<AuthSession>();
   const reportLists = createSharedRead<string>();
   type Title = { name: string; expiresAt: number };
@@ -996,15 +1019,20 @@ export function createRuiyaProvider(
         throw new ProviderError('NETWORK', `${platformLabel}登录请求未成功`);
       let reportPath = '/report/test/';
       let sessionHost = host;
+      const followLoginTarget = (target: URL) => {
+        const origin = platformCookieJar ? target.origin : `https://${target.host}`;
+        // 跨站登录由签名换取目标站会话，不向新站转发入口站的 Cookie。
+        if (!platformCookieJar && origin !== sessionHost) cookies.clear();
+        sessionHost = origin;
+        reportPath = `${target.pathname}${target.search}`;
+      };
       if (response.status >= 300 && response.status < 400) {
         const location = response.headers.get('location');
         if (!location) throw new ProviderError('UNKNOWN', `${platformLabel}登录跳转结构不符合预期`);
         const target = new URL(location, host);
         if (!allowedHost(target))
           throw new ProviderError('UNKNOWN', `${platformLabel}登录跳转结构不符合预期`);
-        // 平台 Cookie 容器按主机隔离 Cookie，必须沿用跳转给出的协议与主机；其余情况维持 https 升级。
-        sessionHost = platformCookieJar ? target.origin : `https://${target.host}`;
-        reportPath = `${target.pathname}${target.search}`;
+        followLoginTarget(target);
       } else if (response.status !== 200)
         throw new ProviderError('NETWORK', `${platformLabel}登录请求未成功`);
       const html = response.status === 200 ? await response.text() : '';
@@ -1042,8 +1070,7 @@ export function createRuiyaProvider(
         if (!location) break;
         const target = new URL(location, sessionHost);
         if (!allowedHost(target)) break;
-        sessionHost = platformCookieJar ? target.origin : `https://${target.host}`;
-        reportPath = `${target.pathname}${target.search}`;
+        followLoginTarget(target);
         verify = await requestWithTimeout(transport, sessionHost + reportPath, {
           credentials,
           redirect: 'manual',
@@ -1080,8 +1107,11 @@ export function createRuiyaProvider(
       if (page.offset && page.offset > 0) return [];
       const html = await readReportList(session, options?.signal);
       throwIfAborted(options?.signal);
-      const links = reportLinks(html);
+      const links = reportLinks(html, preferBlockTitle);
       await fillReportTitles(session, links, options?.signal);
+      for (const link of links) {
+        if (link.subtitle === link.name) delete link.subtitle;
+      }
       return links.length ? Object.assign(links, { hasNextPage: false }) : links;
     },
     async getExamResult(
@@ -1230,10 +1260,12 @@ export function createRuiyaProvider(
           }
         }
       }
+      const examName = reportTitle(html) ?? parsed.examName;
       return {
         ...parsed,
         ...maximum,
-        examName: reportTitle(html) ?? parsed.examName,
+        examName,
+        ...(needsReportName(examName, examId) ? { examNameIsFallback: true } : {}),
         subjects: options.extendedReports
           ? [...subjects, ...absentSubjects(html, subjects)]
           : subjects,
@@ -1508,12 +1540,6 @@ export function createRuiyaProvider(
       if (extendedReports) {
         const rateSection = questionRateSection(questionRates);
         if (rateSection) reportSections.push(rateSection);
-        else if (!gradesOnly && questions.length)
-          reportSections.push({
-            id: 'question-rates-empty',
-            title: '题组得分率',
-            notes: [questionRates ? '平台未提供本场科目的题组统计。' : '题组统计暂不可用。'],
-          });
         if (chapterAnalysis?.length && chapter?.chtSum) {
           const total = analysisItem('章节合计', {
             章节总分: gradesOnly ? undefined : chapter.chtSum.total,
@@ -1534,24 +1560,6 @@ export function createRuiyaProvider(
               collapseNotes: true,
             });
         }
-        if (!chapterAnalysis?.length)
-          reportSections.push({
-            id: 'chapter-empty',
-            title: '知识章节',
-            notes: [chapter ? '平台未提供章节分析。' : '章节分析暂不可用。'],
-          });
-        if (!gradesOnly && !abilityAnalysis?.length)
-          reportSections.push({
-            id: 'ability-empty',
-            title: '学习能力',
-            notes: [ability ? '平台未提供能力分析。' : '能力分析暂不可用。'],
-          });
-        if (!gradesOnly && !showLearning && Number(abilityScore?.scoreShow) !== 0)
-          reportSections.push({
-            id: 'learning-status',
-            title: '学能分析',
-            notes: ['学能分析暂不可用。'],
-          });
         if (showLearning) {
           const items = [abilityScore?.dScore, abilityScore?.nScore, abilityScore?.cScore].flatMap(
             (row) => {

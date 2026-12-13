@@ -75,9 +75,11 @@ const examSchema = z.object({
   showScore: flag.optional(),
   isGetAnswerSheet: flag.optional(),
 });
+// GetStuExamList 可省略这两个字段，查询详情仍须通过 CheckExamState 完整校验。
+const listExamSchema = examSchema.omit({ examPno: true, isAllowQuery: true });
 // 当前官方成功响应会把 pageIndex/pageSize 填为 0，不能把这些占位字段当作分页失败。
 const pageSchema = z.object({
-  list: z.array(examSchema),
+  list: z.array(listExamSchema),
   pageIndex: z.number().int().nonnegative(),
   pageSize: z.number().int().nonnegative(),
   count: z.number().int().nonnegative(),

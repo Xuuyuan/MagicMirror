@@ -98,6 +98,25 @@ function mockOfficialService(overrides: Record<string, unknown> = {}, reportHtml
 
 afterEach(() => jest.restoreAllMocks());
 
+it('分组标题不覆盖列表考试名，空分析不生成占位卡片', async () => {
+  mockOfficialService(
+    {
+      chartByGroup: { ErrCount: 0, chtList: [] },
+      ablityByGroup: { ErrCount: 0, title: [] },
+      getScoreByPaperInfoTitle: { ErrCount: 0, dataTable: [{ InfoTitle: '模拟题组' }] },
+      getByAbilityScore: { ErrCount: 9 },
+    },
+    () => page.replace('虚构考试测评报告', '高三物理组 报告'),
+  );
+  const result = await ruiyaProvider.getExamResult(session, 'REPORT');
+  expect(result.examNameIsFallback).toBe(true);
+  const detail = await ruiyaProvider.getSubjectDetail!(session, 'REPORT', '1', result);
+  expect(detail.questions).toHaveLength(2);
+  expect(detail.reportSections).toEqual([]);
+  expect(detail.chapterAnalysis?.length ?? 0).toBe(0);
+  expect(detail.abilityAnalysis?.length ?? 0).toBe(0);
+});
+
 it('隐藏排名时不请求班级对比，仍加载可见满分', async () => {
   const fetchMock = mockOfficialService({
     sortByGroup: { ErrCount: 0, scoreRank: 0, scoreShow: 1 },

@@ -231,6 +231,19 @@ describe('Ruiya Provider', () => {
     ]);
   });
 
+  it('物理组和历史组报告入口优先使用同块考试名，无标题时补查', async () => {
+    const html =
+      '<div id="day_first"><div>模拟学情调研测评报告 <span>年级：高三</span></div>' +
+      '<a href="/report/singleGroup/A">高三物理组&nbsp;报告</a></div>' +
+      '<a href="/report/singleGroup/B">高三历史组 报告</a>';
+    const provider = createRuiyaProvider(async (url) =>
+      response(String(url).endsWith('/report/test/') ? html : '<title>模拟联考</title>'),
+    );
+    const exams = await provider.getExamList(session);
+    expect(exams.map((exam) => exam.name)).toEqual(['模拟学情调研', '模拟联考']);
+    expect(exams.map((exam) => exam.subtitle)).toEqual(['高三物理组 报告', '高三历史组 报告']);
+  });
+
   it('资料和考试共享在途列表，取消其中一个不会取消另一个', async () => {
     const page = deferred<Response>();
     const transport = jest.fn((_url: RequestInfo | URL, _init?: RequestInit) => page.promise);
@@ -354,6 +367,70 @@ describe('Ruiya Provider', () => {
       '<div id="day_open"><div>虚构考试测评报告</div><a href="javascript:alert(\'%E6%8A%A5%E5%91%8A\')">报告说明</a></div>';
     const provider = createRuiyaProvider(async () => response(html));
     await expect(provider.getExamList(session)).resolves.toEqual([]);
+  });
+
+  it('睿芽通过 HTTPS 交换签名，只携带目标站签发的会话', async () => {
+    const target = 'ruiya.xueqingroom.cn';
+    const calls: { url: string; cookie: string | null }[] = [];
+    const provider = createRuiyaProvider(async (url, init) => {
+      calls.push({ url: String(url), cookie: new Headers(init?.headers).get('cookie') });
+      if (calls.length === 1) return response(loginPage, { 'set-cookie': 'entry=fake' });
+      if (calls.length === 2)
+        return {
+          ...response('', { location: `http://${target}/Login.aspx?signature=fake%2Bsign` }),
+          status: 302,
+        };
+      if (calls.length === 3)
+        return {
+          ...response('', { location: '/report/test/', 'set-cookie': 'report=fictional' }),
+          status: 302,
+        };
+      return response(reportList);
+    });
+    const auth = await provider.authenticate('fictional', 'fictional-password');
+    expect(calls[2].url).toBe(`https://${target}/Login.aspx?signature=fake%2Bsign`);
+    expect(calls[2].cookie || '').toBe('');
+    expect(calls[3]).toEqual({ url: `https://${target}/report/test/`, cookie: 'report=fictional' });
+    expect(auth.providerContext).toEqual({ host: `https://${target}`, cookie: 'report=fictional' });
+  });
+
+  it.each(['other.xueqingroom.cn', 'sub.ruiya.xueqingroom.cn', 'ruiya.xueqingroom.cn:8080'])(
+    '睿芽拒绝未授权的登录目标 %s',
+    async (host) => {
+      let calls = 0;
+      const provider = createRuiyaProvider(async () => {
+        if (++calls === 1) return response(loginPage, { 'set-cookie': 'entry=fake' });
+        return { ...response('', { location: `https://${host}/Login.aspx` }), status: 302 };
+      });
+      await expect(provider.authenticate('fictional', 'fictional-password')).rejects.toThrow(
+        '登录跳转结构不符合预期',
+      );
+      expect(calls).toBe(2);
+    },
+  );
+
+  it('百分智以同块考试名为主标题，保留报告入口，缺失时从详情补查', async () => {
+    const html = [
+      '<div id="day_1"><div>模拟月考测评报告 年级：高二</div><a href="/report/singleGroup/A">高二综合组 报告</a></div>',
+      '<div id="day_2"><div>模拟期中测评报告</div><a href="/report/singleGroup/B">高三理科 报告</a></div>',
+      '<a href="/report/singleGroup/C">高一 报告</a>',
+    ].join('');
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (url) =>
+        response(String(url).endsWith('/report/test/') ? html : '<h1>《模拟期末测评报告》</h1>'),
+      );
+    try {
+      const exams = await bfzksProvider.getExamList({ ...session, providerId: 'bfzks' });
+      expect(exams.map(({ name, subtitle }) => [name, subtitle])).toEqual([
+        ['模拟月考', '高二综合组 报告'],
+        ['模拟期中', '高三理科 报告'],
+        ['模拟期末', '高一 报告'],
+      ]);
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it('uses the report-query login type for 百分智', async () => {
