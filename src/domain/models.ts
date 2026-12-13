@@ -210,6 +210,9 @@ export interface DistributionGroup {
   }[];
 }
 export interface QuestionScore {
+  stepScores?: { label: string; score: number }[];
+  questionType?: string;
+  difficultyLabel?: string;
   id: string;
   label: string;
   score?: number;

@@ -370,7 +370,8 @@ const answerSchema = z.object({
         dispTitle: z.string(),
         score: z.number().finite().nonnegative().nullish(),
         standardScore: z.number().finite().nonnegative().nullish(),
-        sectionName: z.string().optional(),
+        sectionName: z.string().trim().min(1).max(50).optional().catch(undefined),
+        difficult: z.enum(['易', '中', '难']).optional().catch(undefined),
         gradeAvgScore: z.number().finite().nonnegative().nullish(),
       }),
     )
@@ -426,6 +427,9 @@ export function v25QuestionReport(
       label: q.dispTitle || id,
       score: q.score ?? undefined,
       maxScore: q.standardScore ?? undefined,
+      ...(sheet?.stepScores && sheet.score !== q.score ? { stepScores: undefined } : {}),
+      ...(q.sectionName ? { questionType: q.sectionName } : {}),
+      ...(q.difficult ? { difficultyLabel: q.difficult } : {}),
       ...(answer !== undefined ? { answer } : {}),
       ...(average != null
         ? {

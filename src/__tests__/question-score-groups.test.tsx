@@ -55,6 +55,56 @@ const summaries: QuestionScoreSummary[] = [
   { kind: 'objective', score: 4, maxScore: 4 },
   { kind: 'subjective', score: 0, maxScore: 6 },
 ];
+it('智学网分格展示步骤和难度徽标，保留校均并隐藏得分率', () => {
+  const row = {
+    topicNumber: 1,
+    dispTitle: '模拟题',
+    score: 2,
+    standardScore: 6,
+    sectionName: '主观题',
+    difficult: '中',
+    gradeAvgScore: 3,
+    scoreRate: 0.5,
+  };
+  const sheet = {
+    markingTopicDetail: { '1(-1)(1)': '1(甲)', '1(-1)(2)': '' },
+    showSingleTopicScore: true,
+    sheetDatas: JSON.stringify({
+      userAnswerRecordDTO: {
+        answerRecordDetails: [
+          {
+            ...row,
+            answerType: 's02Image',
+            subTopics: [
+              {
+                subTopicIndex: -1,
+                stepRecords: [
+                  { stepNum: 1, score: 0 },
+                  { stepNum: 2, score: 2 },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    }),
+  };
+  const base = zhixueQuestions(sheet).questions;
+  const parsed = v25QuestionReport({ answerInfoDTOList: [row] }, base).questions;
+  const html = renderToStaticMarkup(<QuestionScoreGroups questions={parsed} />);
+  expect(html).toContain('<span>主观题</span><span>校均 3</span><span>中</span>');
+  expect(html).toContain('<span>1(甲)</span><span>0分</span>');
+  expect(html).toContain('<span>第2步</span><span>2分</span>');
+  expect(html.match(/校均/g)).toHaveLength(1);
+  expect(html).not.toContain('得分率');
+  expect(flattenQuestions(parsed)).toHaveLength(1);
+  const changed = v25QuestionReport(
+    { answerInfoDTOList: [{ ...row, score: 1, scoreRate: 0.2 }] },
+    base,
+  );
+  expect(changed.questions[0].stepScores).toBeUndefined();
+  expect(zhixueQuestions({ ...sheet, showSingleTopicScore: false }).questions).toEqual([]);
+});
 const questions: QuestionScore[] = [
   { id: 'q1', label: '客观小题', kind: 'objective', score: 4, maxScore: 4 },
   { id: 'q2', label: '主观小题', kind: 'subjective', score: 0, maxScore: 6 },

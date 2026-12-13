@@ -8,7 +8,36 @@ const metric = z.union([z.number().finite(), z.string()]).nullish();
 const topicNumber = z.union([z.number().int().positive(), z.string().min(1)]);
 // Official subtopic identifiers may be negative sentinel integers; they are not scores.
 const subTopicIndex = z.union([z.number().int(), z.string()]);
-const subTopicSchema = z.object({ subTopicIndex: subTopicIndex.optional(), score: metric });
+const subTopicSchema = z.object({
+  subTopicIndex: subTopicIndex.optional(),
+  score: metric,
+  stepRecords: z
+    .array(
+      z.object({ stepNum: z.number().int().positive(), score: z.number().finite().nonnegative() }),
+    )
+    .min(1)
+    .max(100)
+    .optional()
+    .catch(undefined),
+});
+
+function verifiedSteps(record: z.infer<typeof topicSchema>, titles?: Record<string, unknown>) {
+  const steps = record.subTopics?.length === 1 ? record.subTopics[0].stepRecords : undefined;
+  const total = score(record.score);
+  if (!steps || total === undefined || steps.some((step, i) => step.stepNum !== i + 1))
+    return undefined;
+  const sum = steps.reduce((value, step) => value + step.score, 0);
+  if (Math.abs(sum - total) >= 1e-6) return undefined;
+  const subIndex = record.subTopics?.[0].subTopicIndex;
+  return steps.map(({ stepNum, score }) => {
+    const title =
+      record.topicNumber != null && subIndex != null
+        ? titles?.[`${record.topicNumber}(${subIndex})(${stepNum})`]
+        : undefined;
+    const label = typeof title === 'string' ? title.trim() : '';
+    return { label: label || `第${stepNum}步`, score };
+  });
+}
 const topicSchema = z.object({
   topicNumber: topicNumber.optional(),
   dispTitle: z.union([z.string(), z.number()]).nullish(),
@@ -58,6 +87,7 @@ const cutBlockSchema = z
   )
   .max(10000);
 const responseSchema = z.object({
+  markingTopicDetail: z.record(z.string(), z.unknown()).optional().catch(undefined),
   sheetDatas: z.unknown().optional(),
   sheetImages: z.unknown().optional(),
   cutBlockDetail: z.unknown().optional(),
@@ -209,6 +239,8 @@ function parseSheet(
           ? 'subjective'
           : undefined);
     const myAnswer = kind === 'objective' ? optionAnswer(record.answer) : undefined;
+    const stepScores =
+      kind === 'subjective' ? verifiedSteps(record, data.markingTopicDetail) : undefined;
     const children =
       (record.subTopics ?? []).length > 1
         ? record.subTopics!.map((sub, subIndex): QuestionScore => {
@@ -251,6 +283,7 @@ function parseSheet(
       maxScore: score(record.standardScore),
       ...(kind ? { kind } : {}),
       ...(myAnswer ? { myAnswer } : {}),
+      ...(stepScores ? { stepScores } : {}),
       ...(hasAnswerRegion ? { providerContext: { answerImageAvailable: 'true' } } : {}),
       ...(children?.length ? { children } : {}),
     });

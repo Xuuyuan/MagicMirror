@@ -593,3 +593,12 @@ it('preserves cancellation rather than publishing partial report content', async
   };
   await expect(zhixueReportSections(request, context, controller.signal)).rejects.toBeDefined();
 });
+it('分数型趋势只展示官方等第边界，不推算排名', () => {
+  const [section] = zhixueTrendSections({
+    scoreLevelType: 'score',
+    levelList: [{ name: '甲', lowBound: 80, upperBound: 100 }],
+    list: [{ tag: { code: 'grade' }, dataList: [{ level: '甲', statTotalNum: 50 }] }],
+  });
+  expect(section.notes).toContain('等第区间（平台提供）：甲 80–100');
+  expect(section.highlights?.some((item) => item.label.includes('排名'))).toBe(false);
+});

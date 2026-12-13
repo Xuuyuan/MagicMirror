@@ -68,9 +68,11 @@ const QuestionRow = memo(function QuestionRow({
       ? `${question.myAnswer !== undefined ? `我的答案 ${question.myAnswer}` : '未作答'}${question.answer !== undefined ? ` · 正确答案 ${question.answer}` : ''}`
       : undefined;
   const context = question.providerContext;
+  const inlineAverage =
+    question.kind === 'subjective' && question.questionType ? context?.schoolAverage : undefined;
   const details = [
     ['实测难度', context?.difference],
-    ['校均', context?.schoolAverage],
+    ['校均', inlineAverage ? undefined : context?.schoolAverage],
     ['班均', context?.classAverage],
   ].filter(([, value]) => value !== undefined && value !== '');
   const resource = (value?: string) => !!value && /^https?:\/\//i.test(value);
@@ -115,6 +117,66 @@ const QuestionRow = memo(function QuestionRow({
             </Text>
           ) : null}
         </View>
+        {(question.questionType || question.difficultyLabel) && (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+            {question.questionType && (
+              <Text variant="bodySmall" style={{ color: tokens.textMuted }}>
+                {question.questionType}
+              </Text>
+            )}
+            {inlineAverage ? (
+              <Text variant="bodySmall" style={{ color: tokens.textMuted }}>
+                校均 {inlineAverage}
+              </Text>
+            ) : null}
+            {question.difficultyLabel && (
+              <Text
+                accessibilityLabel={`难度 ${question.difficultyLabel}`}
+                variant="labelSmall"
+                style={{
+                  borderRadius: radius.pill,
+                  overflow: 'hidden',
+                  paddingHorizontal: 8,
+                  paddingVertical: 2,
+                  backgroundColor: tokens.accentContainer,
+                  color: tokens.onAccentContainer,
+                }}
+              >
+                {question.difficultyLabel}
+              </Text>
+            )}
+          </View>
+        )}
+        {question.stepScores?.length ? (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginVertical: 4 }}>
+            {question.stepScores.map(({ label, score: value }, index) => (
+              <View
+                key={index}
+                accessible
+                accessibilityLabel={`${label}，${value}分`}
+                style={{
+                  flexGrow: 1,
+                  minWidth: 48,
+                  maxWidth: 88,
+                  alignItems: 'center',
+                  padding: 6,
+                  borderRadius: radius.sm,
+                  backgroundColor: value === 0 ? tokens.badBg : tokens.card,
+                }}
+              >
+                <Text variant="labelSmall" style={{ color: tokens.textMuted }}>
+                  {label}
+                </Text>
+                <Text
+                  variant="titleSmall"
+                  style={[tabularNumStyle, { color: value === 0 ? tokens.bad : tokens.text }]}
+                >
+                  {`${value}分`}
+                </Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
         {(answerText || details.length > 0) && (
           <Text
             variant="bodySmall"
